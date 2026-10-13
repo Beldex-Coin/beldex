@@ -1848,13 +1848,22 @@ skip:
   void t_cryptonote_protocol_handler<t_core>::check_no_request_sync_idle(cryptonote_connection_context& context)
   {
     const auto now = std::chrono::steady_clock::now();
+    if (m_stopping || m_no_sync ||
+        context.m_state != cryptonote_connection_context::state_synchronizing ||
+        context.m_last_request_time || !context.m_requested_objects.empty() ||
+        context.m_callback_request_count != 0)
+    {
+      context.m_sync_idle_watch.observe(now, 0, false);
+      return;
+    }
     // Never wait for a block-adder while holding a connection callback. A slow
     // validation or queued span is work, not a pending-free sync stall.
     const std::unique_lock sync{m_sync_lock, std::try_to_lock};
-    if (!sync || m_stopping || m_no_sync ||
-        context.m_state != cryptonote_connection_context::state_synchronizing ||
-        context.m_last_request_time || !context.m_requested_objects.empty() ||
-        context.m_callback_request_count != 0 || !m_block_queue.empty())
+    // Other peer observations use this same lock. Contention is not evidence
+    // of progress: skip this sample and recheck height and work next time.
+    if (!sync)
+      return;
+    if (!m_block_queue.empty())
     {
       context.m_sync_idle_watch.observe(now, 0, false);
       return;
@@ -1867,7 +1876,7 @@ skip:
     // No outstanding request or queued block can be invalidated here. Close
     // only this idle session: ordinary discovery reconnects and restarts sync.
     // Do not ban the host, change validation, restore data, or restart the node.
-    MWARNING(context << "closing stalled sync session: height " << height
+    MCLOG(el::Level::Warning, "global", context << "closing stalled sync session: height " << height
              << " unchanged across idle observations for at least " << sync_idle_watch::timeout.count()
              << " seconds, with no pending request or queued blocks");
     context.m_sync_idle_watch.observe(now, height, false);
