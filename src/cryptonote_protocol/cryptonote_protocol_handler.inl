@@ -140,6 +140,15 @@ namespace cryptonote
     CHECK_AND_ASSERT_MES_CC( context.m_callback_request_count > 0, false, "false callback fired, but context.m_callback_request_count=" << context.m_callback_request_count);
     --context.m_callback_request_count;
 
+    // The timer's callback is serialized with reads from this connection. Do
+    // not turn it into an unsolicited chain request, or race a late response.
+    if (context.m_sync_idle_check_requested.exchange(0))
+    {
+      check_no_request_sync_idle(context);
+      return true;
+    }
+    context.m_sync_idle_watch.observe(std::chrono::steady_clock::now(), 0, false);
+
     if(context.m_state == cryptonote_connection_context::state_synchronizing)
     {
       NOTIFY_REQUEST_CHAIN::request r{};
@@ -1820,9 +1829,49 @@ skip:
           m_p2p->request_callback(context);
         }
       }
+      // Observe through the connection strand rather than changing protocol
+      // state from the idle thread. Pending requests are observed too so that
+      // they reset the idle observation. Existing callbacks retain priority.
+      if (context.m_state == cryptonote_connection_context::state_synchronizing &&
+          context.m_callback_request_count == 0 &&
+          !context.m_sync_idle_check_requested.exchange(1))
+      {
+        ++context.m_callback_request_count;
+        m_p2p->request_callback(context);
+      }
       return true;
     });
     return true;
+  }
+  //------------------------------------------------------------------------------------------------------------------------
+  template<class t_core>
+  void t_cryptonote_protocol_handler<t_core>::check_no_request_sync_idle(cryptonote_connection_context& context)
+  {
+    const auto now = std::chrono::steady_clock::now();
+    // Never wait for a block-adder while holding a connection callback. A slow
+    // validation or queued span is work, not a pending-free sync stall.
+    const std::unique_lock sync{m_sync_lock, std::try_to_lock};
+    if (!sync || m_stopping || m_no_sync ||
+        context.m_state != cryptonote_connection_context::state_synchronizing ||
+        context.m_last_request_time || !context.m_requested_objects.empty() ||
+        context.m_callback_request_count != 0 || !m_block_queue.empty())
+    {
+      context.m_sync_idle_watch.observe(now, 0, false);
+      return;
+    }
+    const uint64_t height = m_core.get_current_blockchain_height();
+    if (!context.m_sync_idle_watch.observe(now, height,
+          context.m_remote_blockchain_height > height))
+      return;
+
+    // No outstanding request or queued block can be invalidated here. Close
+    // only this idle session: ordinary discovery reconnects and restarts sync.
+    // Do not ban the host, change validation, restore data, or restart the node.
+    MWARNING(context << "closing stalled sync session: height " << height
+             << " unchanged across idle observations for at least " << sync_idle_watch::timeout.count()
+             << " seconds, with no pending request or queued blocks");
+    context.m_sync_idle_watch.observe(now, height, false);
+    drop_connection(context, false, false);
   }
   //------------------------------------------------------------------------------------------------------------------------
   template<class t_core>
