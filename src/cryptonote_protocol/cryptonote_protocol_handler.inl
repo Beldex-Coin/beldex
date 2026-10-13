@@ -1620,6 +1620,12 @@ namespace cryptonote
                     LOG_ERROR_CCONTEXT("span connection id not found");
 
                   remove_spans = true;
+                  // The shared queue can contain another peer's span. Reject
+                  // that peer's data without stranding this healthy downloader.
+                  // Leaving these scopes runs cleanup and releases m_sync_lock
+                  // before the ordinary download continuation at skip.
+                  if (span_connection_id != context.m_connection_id && !m_stopping)
+                    goto skip;
                   return 1;
                 }
               }
@@ -1667,6 +1673,10 @@ namespace cryptonote
                   LOG_ERROR_CCONTEXT("span connection id not found");
 
                 remove_spans = true;
+                // Validation may be running in a different peer's callback.
+                // Its next request is still needed after the bad span is gone.
+                if (span_connection_id != context.m_connection_id && !m_stopping)
+                  goto skip;
                 return 1;
               }
 
