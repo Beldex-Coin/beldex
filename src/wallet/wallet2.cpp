@@ -2390,7 +2390,8 @@ void wallet2::process_new_transaction(const crypto::hash &txid, const cryptonote
               {
                 return value.index == tx_scan_info[o].received->index &&
                   value.amount == tx_scan_info[o].amount &&
-                  value.unlock_time == tx_scan_info[o].unlock_time;
+                  value.unlock_time == tx_scan_info[o].unlock_time &&
+                  value.token_id == tx_scan_info[o].token_id; // N4: match the asset too, or a duplicate native output can remove a token entry
               }
             );
           THROW_WALLET_EXCEPTION_IF(iter == tx_money_got_in_outs.end(), error::wallet_internal_error, "Could not find the output we just added, this should never happen");
@@ -2410,7 +2411,8 @@ void wallet2::process_new_transaction(const crypto::hash &txid, const cryptonote
               {
                 return value.index == tx_scan_info[o].received->index &&
                   value.amount == tx_scan_info[o].amount &&
-                  value.unlock_time == tx_scan_info[o].unlock_time;
+                  value.unlock_time == tx_scan_info[o].unlock_time &&
+                  value.token_id == tx_scan_info[o].token_id; // N4: match the asset too, or a duplicate native output can remove a token entry
               }
             );
 
@@ -2438,6 +2440,7 @@ void wallet2::process_new_transaction(const crypto::hash &txid, const cryptonote
             smaller_output.unlock_time = unlock_time_it->second;
             smaller_output.amount = transfer.amount();
             smaller_output.index  = transfer.m_subaddr_index;
+            smaller_output.token_id = transfer.m_token_id; // N4: keep the asset so the match below cannot hit a different-asset entry
 
             auto iter = std::find_if(
                 tx_money_got_in_outs.begin(),
@@ -2446,7 +2449,8 @@ void wallet2::process_new_transaction(const crypto::hash &txid, const cryptonote
                 {
                   return value.index == smaller_output.index &&
                     value.amount == smaller_output.amount &&
-                    value.unlock_time == smaller_output.unlock_time;
+                    value.unlock_time == smaller_output.unlock_time &&
+                    value.token_id == smaller_output.token_id; // N4: match the asset too
                 }
               );
 
@@ -2464,7 +2468,8 @@ void wallet2::process_new_transaction(const crypto::hash &txid, const cryptonote
               {
                 return value.index == tx_scan_info[o].received->index &&
                   value.amount == tx_scan_info[o].amount &&
-                  value.unlock_time == tx_scan_info[o].unlock_time;
+                  value.unlock_time == tx_scan_info[o].unlock_time &&
+                  value.token_id == tx_scan_info[o].token_id; // N4: match the asset too, or a duplicate native output can remove a token entry
               }
             );
           THROW_WALLET_EXCEPTION_IF(transfer.amount() > iter->amount, error::wallet_internal_error, "Unexpected values of new and old outputs, new output is meant to be larger");
