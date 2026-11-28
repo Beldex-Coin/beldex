@@ -690,6 +690,7 @@ KV_SERIALIZE_MAP_CODE_BEGIN(GET_TRANSFERS::request)
   KV_SERIALIZE(account_index);
   KV_SERIALIZE(subaddr_indices);
   KV_SERIALIZE_OPT(all_accounts, false);
+  KV_SERIALIZE_OPT(include_tokens, false);
 KV_SERIALIZE_MAP_CODE_END()
 
 

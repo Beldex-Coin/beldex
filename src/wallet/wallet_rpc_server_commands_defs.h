@@ -1272,6 +1272,7 @@ BELDEX_RPC_DOC_INTROSPECT
       uint32_t account_index;             // (Optional) Index of the account to query for transfers. (defaults to 0)
       std::set<uint32_t> subaddr_indices; // (Optional) List of subaddress indices to query for transfers. (defaults to 0)
       bool all_accounts;                  // If true, return transfers for all accounts, subaddr_indices and account_index are ignored
+      bool include_tokens;                // (Optional) Also return privacy-token transfers, each with token_id set. Defaults to false: BDX transfers only.
 
       KV_MAP_SERIALIZABLE
     };
