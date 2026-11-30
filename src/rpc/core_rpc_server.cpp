@@ -2543,6 +2543,45 @@ namespace cryptonote::rpc {
       auto& d = output_dist_caches[token_bucket ? 1 : 0];
       const std::unique_lock lock{output_dist_cache_mutex};
 
+      // Always compute and cache the distribution from genesis, then slice the
+      // result down to the caller's from_height below. The cache is then keyed
+      // only on the chain tip (to_height / top hash), so a caller that keeps
+      // changing from_height can no longer force a fresh full scan on every
+      // request -- a cheap, unauthenticated way to load the node otherwise.
+      const uint64_t requested_from = from_height;
+      from_height = 0;
+      const auto finalize = [cumulative, requested_from](
+          std::uint64_t start_height, std::vector<std::uint64_t> distribution,
+          std::uint64_t base, std::vector<std::uint64_t> indices) -> output_distribution_data
+      {
+        // The cached distribution is cumulative from start_height, with `base`
+        // outputs before it and one entry in `indices` per output in range.
+        // Dropping the blocks below requested_from means: raise start_height,
+        // raise base to the cumulative count just before it, and discard the
+        // index entries for those now-excluded outputs.
+        if (requested_from > start_height && !distribution.empty())
+        {
+          const std::uint64_t cut = requested_from - start_height;
+          if (cut >= distribution.size())
+          {
+            base = distribution.back();
+            distribution.clear();
+            indices.clear();
+          }
+          else
+          {
+            const std::uint64_t new_base = distribution[cut - 1];
+            const std::uint64_t idx_cut = new_base - base;
+            distribution.erase(distribution.begin(), distribution.begin() + cut);
+            if (idx_cut <= indices.size())
+              indices.erase(indices.begin(), indices.begin() + idx_cut);
+            base = new_base;
+          }
+          start_height = requested_from;
+        }
+        return process_distribution(cumulative, start_height, std::move(distribution), base, std::move(indices));
+      };
+
       // The cache only ever holds amount 0, and it can only serve a caller
       // that wants indices if it has them.
       const bool usable = d.cached && amount == 0 && d.cached_from == from_height && (!want_indices || d.has_indices);
@@ -2551,7 +2590,7 @@ namespace cryptonote::rpc {
       if (d.cached_to < blockchain_height)
         top_hash = get_hash(d.cached_to);
       if (usable && d.cached_to == to_height && d.cached_top_hash == top_hash)
-        return process_distribution(cumulative, d.cached_start_height, d.cached_distribution, d.cached_base,
+        return finalize(d.cached_start_height, d.cached_distribution, d.cached_base,
             want_indices ? d.cached_indices : std::vector<std::uint64_t>{});
 
       std::vector<std::uint64_t> distribution, indices;
@@ -2636,7 +2675,7 @@ namespace cryptonote::rpc {
 
       if (!want_indices)
         indices.clear();
-      return process_distribution(cumulative, start_height, std::move(distribution), base, std::move(indices));
+      return finalize(start_height, std::move(distribution), base, std::move(indices));
     }
 
     // The distribution alone, for the native bucket, without output indices.
