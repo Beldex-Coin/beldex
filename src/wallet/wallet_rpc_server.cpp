@@ -2405,6 +2405,11 @@ namespace tools
 
     for (wallet::transfer_view& entry : transfers)
     {
+      // N5: a token transfer's amount is in token units, not BDX. Callers that
+      // credit `amount` as BDX must never see one unless they asked for it, the
+      // same default get_payments/get_bulk_payments/incoming_transfers use.
+      if (!entry.token_id.empty() && !req.include_tokens)
+        continue;
       // TODO(beldex): This discrepancy between having to use pay_type if type is
       // empty and type if pay type is neither is super unintuitive.
       if (entry.pay_type == wallet::pay_type::in ||
@@ -2457,6 +2462,13 @@ namespace tools
 
     std::vector<wallet::transfer_view> transfers;
     m_wallet->get_transfers(args, transfers);
+
+    // N5: a token transfer's amount is in token units, not BDX. Drop token
+    // transfers from the CSV unless the caller explicitly asked for them, the
+    // same default the other transfer-listing endpoints use.
+    if (!req.include_tokens)
+      transfers.erase(std::remove_if(transfers.begin(), transfers.end(),
+          [](const wallet::transfer_view& t) { return !t.token_id.empty(); }), transfers.end());
 
     const bool formatting = false;
     res.csv = m_wallet->transfers_to_csv(transfers, formatting);
