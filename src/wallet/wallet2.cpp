@@ -42,6 +42,7 @@
 #include "common/password.h"
 #include "common/string_util.h"
 #include "cryptonote_basic/tx_extra.h"
+#include "cryptonote_basic/token_descriptor_operation_utils.h"
 #include "cryptonote_core/beldex_name_system.h"
 #include "common/rules.h"
 #include "cryptonote_config.h"
@@ -1513,6 +1514,14 @@ std::optional<cryptonote::subaddress_index> wallet2::get_subaddress_index(const 
   return index->second;
 }
 //----------------------------------------------------------------------------------------------------
+std::optional<wallet2::token_cache_entry> wallet2::get_validated_token_info(const crypto::token_id& token_id) const
+{
+  auto it = m_token_descriptors.find(token_id);
+  if (it == m_token_descriptors.end())
+    return std::nullopt;
+  return it->second;
+}
+//----------------------------------------------------------------------------------------------------
 crypto::public_key wallet2::get_subaddress_spend_public_key(const cryptonote::subaddress_index& index) const
 {
   hw::device &hwdev = m_account.get_device();
@@ -2004,6 +2013,33 @@ void wallet2::process_new_transaction(const crypto::hash &txid, const cryptonote
     return;
 
   PERF_TIMER(process_new_transaction);
+
+  // When we scan a token registration, record its chain-validated
+  // descriptor (decimal point, ticker) keyed by the token_id we recompute from
+  // the descriptor itself. token_id commits the whole descriptor, so a value
+  // stored this way is trustworthy without asking the (possibly lying) daemon.
+  if (tx.type == cryptonote::txtype::register_privacy_token)
+  {
+    std::vector<cryptonote::tx_extra_field> extra_fields;
+    if (cryptonote::parse_tx_extra(tx.extra, extra_fields))
+    {
+      for (const auto& field : extra_fields)
+      {
+        const auto* tdo = std::get_if<cryptonote::tx_extra_token_descriptor_operation>(&field);
+        if (!tdo || !tdo->field_is_set(cryptonote::token_field_descriptor))
+          continue;
+        const crypto::token_id token_id = cryptonote::get_or_calculate_token_id(*tdo);
+        if (token_id == crypto::null_tid)
+          continue;
+        token_cache_entry entry{};
+        entry.decimal_point = tdo->descriptor.decimal_point;
+        entry.ticker        = tdo->descriptor.ticker;
+        m_token_descriptors[token_id] = std::move(entry);
+        break; // exactly one registration op per token tx
+      }
+    }
+  }
+
   // In this function, tx (probably) only contains the base information
   // (that is, the prunable stuff may or may not be included)
   if (!miner_tx && !pool)

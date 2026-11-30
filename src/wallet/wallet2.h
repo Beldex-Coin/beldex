@@ -387,6 +387,24 @@ private:
       END_SERIALIZE()
     };
 
+    // Locally-stored, chain-validated token metadata. The decimal point is
+    // committed into the token_id (get_or_calculate_token_id hashes the full
+    // descriptor), so a value recorded here -- keyed by the token_id we
+    // recomputed from a registration we scanned ourselves -- is trustworthy and
+    // needs no trust in a live daemon's get_token_info reply.
+    struct token_cache_entry
+    {
+      uint8_t decimal_point = 0;
+      std::string ticker;
+
+      template <class Archive>
+      void serialize(Archive& a, const unsigned int /*ver*/)
+      {
+        a & decimal_point;
+        a & ticker;
+      }
+    };
+
     struct address_tx : payment_details
     {
       bool m_mempool;
@@ -867,6 +885,10 @@ private:
     cryptonote::account_public_address get_subaddress(const cryptonote::subaddress_index& index) const;
     cryptonote::account_public_address get_address() const { return get_subaddress({0,0}); }
     std::optional<cryptonote::subaddress_index> get_subaddress_index(const cryptonote::account_public_address& address) const;
+    // Return the chain-validated decimal point / ticker for a token the
+    // wallet has scanned a registration for, or nullopt if unknown. Prefer this
+    // over the daemon's get_token_info reply, which is unauthenticated.
+    std::optional<token_cache_entry> get_validated_token_info(const crypto::token_id& token_id) const;
     crypto::public_key get_subaddress_spend_public_key(const cryptonote::subaddress_index& index) const;
     std::vector<crypto::public_key> get_subaddress_spend_public_keys(uint32_t account, uint32_t begin, uint32_t end) const;
     std::string get_subaddress_as_str(const cryptonote::subaddress_index& index) const;
@@ -1213,6 +1235,9 @@ private:
         return;
       }
       a & m_background_sync_data;
+      if(ver < 32)
+        return;
+      a & m_token_descriptors;
     }
 
     BEGIN_SERIALIZE_OBJECT()
@@ -1911,6 +1936,9 @@ private:
     crypto::hash                              m_long_poll_tx_pool_checksum = {};
 
     transfer_container m_transfers;
+    // token_id -> chain-validated metadata (decimal point, ticker), filled
+    // from token registrations this wallet scanned. Persisted in the cache.
+    std::unordered_map<crypto::token_id, token_cache_entry> m_token_descriptors;
     payment_container m_payments;
     std::unordered_map<crypto::key_image, size_t> m_key_images;
     std::unordered_map<crypto::public_key, size_t> m_pub_keys;
@@ -2049,7 +2077,7 @@ private:
   bool parse_priority          (const std::string& arg, uint32_t& priority);
 
 }
-BOOST_CLASS_VERSION(tools::wallet2, 31)
+BOOST_CLASS_VERSION(tools::wallet2, 32)
 BOOST_CLASS_VERSION(tools::wallet2::payment_details, 7)
 BOOST_CLASS_VERSION(tools::wallet2::pool_payment_details, 1)
 BOOST_CLASS_VERSION(tools::wallet2::unconfirmed_transfer_details, 9)

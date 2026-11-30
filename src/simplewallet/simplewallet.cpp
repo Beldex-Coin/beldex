@@ -203,23 +203,44 @@ namespace
     }
 
     std::optional<token_display_info> result;
-    try
+
+    // Prefer the wallet's own chain-validated metadata. The decimal point
+    // is committed into the token_id (get_or_calculate_token_id hashes the whole
+    // descriptor), so a value the wallet recorded from a registration it scanned
+    // cannot be spoofed by a malicious daemon. Only when the wallet has not seen
+    // the registration do we fall back to the unauthenticated get_token_info RPC
+    // -- and in that case the decimal used to scale amounts is NOT verified.
+    if (const auto validated = wallet.get_validated_token_info(token_id))
     {
-      const std::string token_hex = tools::type_to_hex(token_id);
-      const auto res = wallet.json_rpc("get_token_info", {{"token_id", token_hex}});
-
-      if (!res.contains("decimal_point") || !res["decimal_point"].is_number_unsigned())
-        return std::nullopt;
-
       token_display_info info{};
-      info.decimal_point = static_cast<uint8_t>(res["decimal_point"].get<unsigned>());
-      if (res.contains("ticker") && res["ticker"].is_string())
-        info.ticker = res["ticker"].get<std::string>();
+      info.decimal_point = validated->decimal_point;
+      info.ticker        = validated->ticker;
       result = std::move(info);
     }
-    catch (const std::exception&)
+    else
     {
-      return std::nullopt;
+      try
+      {
+        const std::string token_hex = tools::type_to_hex(token_id);
+        const auto res = wallet.json_rpc("get_token_info", {{"token_id", token_hex}});
+
+        if (!res.contains("decimal_point") || !res["decimal_point"].is_number_unsigned())
+          return std::nullopt;
+
+        token_display_info info{};
+        info.decimal_point = static_cast<uint8_t>(res["decimal_point"].get<unsigned>());
+        if (res.contains("ticker") && res["ticker"].is_string())
+          info.ticker = res["ticker"].get<std::string>();
+        result = std::move(info);
+
+        MWARNING("Token " << token_hex << " decimals came from the daemon (unverified): the wallet "
+                 "has not scanned this token's registration, so a malicious node could misreport its "
+                 "decimal point. Treat typed/displayed amounts for this token with caution.");
+      }
+      catch (const std::exception&)
+      {
+        return std::nullopt;
+      }
     }
 
     // Only cache successful lookups: the token may not be registered on the
