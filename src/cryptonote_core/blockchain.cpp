@@ -255,6 +255,20 @@ bool Blockchain::scan_outputkeys_for_indexes(const txin_to_key& tx_in_to_key, vi
         else
           output_index = m_db->get_output_key(tx_in_to_key.amount, i);
 
+        // A native (BDX) ring must not contain privacy-token outputs. Native
+        // and token amount==0 outputs share one index space, so a mis-built native
+        // ring could reference a token output -- a decoy any observer can recognise
+        // and discard, weakening the ring. Reject it at consensus so this cannot
+        // depend on every wallet selecting decoys correctly. A non-null
+        // blinded_token_id marks a token output (legacy outputs are all null_tid),
+        // so this only ever triggers once privacy tokens exist.
+        if (output_index.blinded_token_id != crypto::null_tid)
+        {
+          MERROR_VER("Native input ring member at absolute offset " << i
+              << " is a privacy-token output; token outputs are not valid members of a native ring");
+          return false;
+        }
+
         // call to the passed boost visitor to grab the public key for the output
         if (!vis.handle_output(output_index.unlock_time, output_index.pubkey, output_index.commitment))
         {
