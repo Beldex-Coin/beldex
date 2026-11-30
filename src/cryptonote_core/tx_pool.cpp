@@ -240,27 +240,47 @@ namespace cryptonote
       // ownership away from its signer). Same rationale as the BNS branch above. burn_token
       // is intentionally excluded: it doesn't mutate the descriptor other tokens read
       // ownership/supply from, so it can safely coexist with a pending op on the same id.
-      cryptonote::tx_extra_token_descriptor_operation data{};
-      size_t op_index = 0;
-      bool saw_token_op = false;
-      while (cryptonote::get_token_descriptor_operation_from_tx_extra(tx.extra, data, op_index++))
+      // N3: parse tx_extra ONCE and pull out the token operations, rather than
+      // re-parsing the whole extra on every iteration. get_field_from_tx_extra
+      // re-parses from scratch on each call, so the old while-loop was O(n^2) in
+      // the number of fields: a tx packed with minimal token fields could stall
+      // the pool here for ~a minute -- and this runs before check_tx_inputs, so
+      // the tx could be otherwise invalid and cost the attacker nothing. A valid
+      // token tx carries exactly one token descriptor operation (consensus
+      // enforces this in validate_token_transaction_fees), so reject any other
+      // count now, after a single O(n) parse.
+      std::vector<cryptonote::tx_extra_field> extra_fields;
+      if (!cryptonote::parse_tx_extra(tx.extra, extra_fields))
       {
-        saw_token_op = true;
-        const crypto::token_id token_id = cryptonote::get_or_calculate_token_id(data);
-        crypto::hash holder{};
-        if (token_op_in_pool(token_id, get_transaction_hash(tx), holder))
+        MERROR("Could not parse tx_extra for token tx: " << get_transaction_hash(tx) << ", rejecting");
+        return true;
+      }
+      const cryptonote::tx_extra_token_descriptor_operation* data = nullptr;
+      size_t token_op_count = 0;
+      for (const auto& field : extra_fields)
+        if (const auto* op = std::get_if<cryptonote::tx_extra_token_descriptor_operation>(&field))
         {
-          LOG_PRINT_L1("New TX: " << get_transaction_hash(tx) << ", has TX: " << holder
-              << " from the pool that already carries an operation on the same token_id.");
-          if (reason)
-            *reason = "a token operation for this token_id is already pending in the mempool (tx " + tools::type_to_hex(holder) + ")";
-          return true;
+          data = op;
+          ++token_op_count;
         }
+
+      if (token_op_count != 1)
+      {
+        MERROR("Token tx " << get_transaction_hash(tx) << " must carry exactly one token descriptor operation, found "
+            << token_op_count << ", rejecting");
+        if (reason)
+          *reason = "token transaction must carry exactly one token descriptor operation";
+        return true;
       }
 
-      if (!saw_token_op)
+      const crypto::token_id token_id = cryptonote::get_or_calculate_token_id(*data);
+      crypto::hash holder{};
+      if (token_op_in_pool(token_id, get_transaction_hash(tx), holder))
       {
-        MERROR("Could not get token descriptor operation from tx: " << get_transaction_hash(tx) << ", tx to add is possibly invalid, rejecting");
+        LOG_PRINT_L1("New TX: " << get_transaction_hash(tx) << ", has TX: " << holder
+            << " from the pool that already carries an operation on the same token_id.");
+        if (reason)
+          *reason = "a token operation for this token_id is already pending in the mempool (tx " + tools::type_to_hex(holder) + ")";
         return true;
       }
     }
