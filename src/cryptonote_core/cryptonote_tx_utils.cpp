@@ -29,6 +29,8 @@
 // Parts of this file are originally copyright (c) 2012-2013 The Cryptonote developers
 
 #include <algorithm>
+#include <limits>
+#include <map>
 #include <unordered_set>
 #include <optional>
 #include <random>
@@ -83,6 +85,30 @@ namespace cryptonote
       }
     }
     LOG_PRINT_L2("destinations include " << num_stdaddresses << " standard addresses and " << num_subaddresses << " subaddresses");
+  }
+  //---------------------------------------------------------------
+  // A tx carrying privacy-token content must keep the plain tx pubkey R = s*G:
+  // the token proof message binds the finalized tx (prefix hash included), and
+  // a verifier cannot check the R = s*D compressed form used for a single
+  // subaddress destination, so token txs always use the canonical form.
+  static bool tx_has_zyphora_content(const beldex_construct_tx_params& tx_params, const std::vector<tx_source_entry>& sources, const std::vector<tx_destination_entry>& destinations)
+  {
+    return tx_params.tx_type == txtype::register_privacy_token ||
+        tx_params.tx_type == txtype::mint_token ||
+        std::any_of(sources.begin(), sources.end(), [](const tx_source_entry& s) { return s.is_zyphora(); }) ||
+        std::any_of(destinations.begin(), destinations.end(), [](const tx_destination_entry& d) { return d.is_zyphora(); });
+  }
+  //---------------------------------------------------------------
+  // We don't need additional tx keys if:
+  //   - all the destinations are standard addresses, or
+  //   - there's only one destination which is a subaddress, and the tx pubkey
+  //     can be R = s*D for it.
+  // A privacy-token tx cannot use R = s*D (see above), so there every
+  // subaddress destination needs its own key; with R = s*G alone the recipient
+  // derives a*R, the sender derives s*C, and the output is never found.
+  static bool need_additional_tx_keys(size_t num_stdaddresses, size_t num_subaddresses, bool has_zyphora_content)
+  {
+    return num_subaddresses > 0 && (num_stdaddresses > 0 || num_subaddresses > 1 || has_zyphora_content);
   }
 
   keypair get_deterministic_keypair_from_height(uint64_t height)
@@ -621,14 +647,14 @@ namespace cryptonote
     // HF21: multiple distinct privacy tokens (plus native BDX) are allowed
     // in one tx. The zy_balance_proof stays sound because the residual commitment
     // P = sum_in_C - sum_out_C expands to
-    //   Σ_token token_id_a*(Σin_a - Σout_a)  +  secret_x*X  +  (mask delta)*G,
-    // the mask delta is forced to zero by the input-mask fixup below, and the
-    // per-token token_id terms vanish only if EACH token independently conserves
-    // (token_id_a, X, G are linearly independent hash-derived points, so the
-    // double-Schnorr that proves P == secret_x*X can't verify otherwise). The
-    // surjection (per-output BGE) and outputs range proof already tag each output
-    // by its OWN blinded_token_id, and verTokenProofs explicitly permits mixed
-    // token ids -- so no single-token restriction is needed here.
+    //   Σ_token token_id_a*(Σin_a - Σout_a)  +  secret_x*X  +  mask_delta*G,
+    // and the per-token token_id terms vanish only if EACH token independently
+    // conserves (token_id_a, X, G are linearly independent hash-derived points,
+    // so the linear-composition proof that P lies in span(G, X) can't verify
+    // otherwise). The surjection (per-output BGE) and outputs range proof
+    // already tag each output by its OWN blinded_token_id, and verTokenProofs
+    // explicitly permits mixed token ids -- so no single-token restriction is
+    // needed here.
     //
     // Sanity check only: every privacy-token destination must be backed by a
     // spent source of the SAME token (mints add their outputs via deploy/mint,
@@ -779,14 +805,16 @@ namespace cryptonote
     struct zy_sig_pending_data
     {
       rct::keyV ring_P, ring_A, ring_T; // stealth addrs, amount commitments, blinded token ids
-      rct::key spend_secret;            // p
-      rct::key amount_mask_diff;        // f
-      rct::key token_mask_diff;         // t
+      // Secret fields are scrubbed_key so they are wiped when this entry is
+      // destroyed, on every exit path of construct_tx.
+      rct::scrubbed_key spend_secret;     // p
+      rct::scrubbed_key amount_mask_diff; // f
+      rct::scrubbed_key token_mask_diff;  // t
       rct::key pseudo_out_amount_commitment;
       rct::key pseudo_out_blinded_token_id;
-      rct::key pseudo_token_r;    // mask used to build pseudo_out_blinded_token_id (for surjection-proof ring matching)
-      rct::key pseudo_amount_mask; // mask used in pseudo_out_amount_commitment (for balance-proof Δmask)
-      rct::key real_r;            // real spent output's own token-id blinding scalar (for balance-proof X-term)
+      rct::scrubbed_key pseudo_token_r;    // mask used to build pseudo_out_blinded_token_id (for surjection-proof ring matching)
+      rct::scrubbed_key pseudo_amount_mask; // mask used in pseudo_out_amount_commitment (for balance-proof Δmask)
+      rct::scrubbed_key real_r;            // real spent output's own token-id blinding scalar (for balance-proof X-term)
       unsigned int real_index;
     };
     std::vector<std::optional<zy_sig_pending_data>> zy_pending(sources.size());
@@ -837,7 +865,7 @@ namespace cryptonote
         // "token_blind") computation) and cached in transfer_details::m_token_mask,
         // carried here via tx_source_entry::token_mask. Reuse it instead of
         // re-deriving, mirroring Zano's cache-at-scan-time design.
-        rct::key real_r = src_entr.token_mask;
+        rct::scrubbed_key real_r = src_entr.token_mask;
 
         const rct::key token_id_pt = rct::tid2rct(src_entr.token_id);
         // T_real = token_id + real_r*X -- the EXACT blinded token id already
@@ -853,12 +881,13 @@ namespace cryptonote
         // That makes the layer-2/X ring-opening secret just -pseudo_token_r,
         // since T_real - pseudo_T = -pseudo_token_r*X (real_r cancels).
         rct::key T_real = rct::blindTokenId(token_id_pt, real_r);
-        rct::key pseudo_amount_mask = rct::skGen();
-        rct::key pseudo_token_r     = rct::skGen();
+        rct::scrubbed_key pseudo_amount_mask, pseudo_token_r;
+        rct::skGen(pseudo_amount_mask);
+        rct::skGen(pseudo_token_r);
         rct::key pseudo_A = rct::commitToken(pseudo_amount_mask, T_real, src_entr.amount);
         rct::key pseudo_T = rct::blindTokenId(T_real, pseudo_token_r);
 
-        rct::key f, t;
+        rct::scrubbed_key f, t;
         sc_sub(f.bytes, src_entr.mask.bytes, pseudo_amount_mask.bytes);
         sc_sub(t.bytes, rct::zero().bytes, pseudo_token_r.bytes);
 
@@ -939,21 +968,11 @@ namespace cryptonote
     account_public_address single_dest_subaddress;
     classify_addresses(destinations, change_addr, num_stdaddresses, num_subaddresses, single_dest_subaddress);
 
-    // HF21: the zy_balance_proof binds itself to tx_key.sec against the
-    // *plain* relation tx_pub_key == tx_key.sec*G (see double_schnorr_sig_s).
-    // The R=s*D compression below breaks that relation (R becomes
-    // tx_key.sec*D instead), which a third-party verifier has no way to
-    // check since D is the recipient's private subaddress. So any tx
-    // carrying privacy-token content must keep the plain R=tx_key*G
-    // form.
-    bool tx_has_zyphora_content =
-        tx_params.tx_type == txtype::register_privacy_token ||
-        tx_params.tx_type == txtype::mint_token ||
-        std::any_of(sources.begin(), sources.end(), [](const tx_source_entry& s) { return s.is_zyphora(); }) ||
-        std::any_of(destinations.begin(), destinations.end(), [](const tx_destination_entry& d) { return d.is_zyphora(); });
+    // Privacy-token content forces the plain R=tx_key*G form.
+    const bool has_zyphora_content = tx_has_zyphora_content(tx_params, sources, destinations);
 
     // if this is a single-destination transfer to a subaddress, we set the tx pubkey to R=s*D
-    if (num_stdaddresses == 0 && num_subaddresses == 1 && !tx_has_zyphora_content)
+    if (num_stdaddresses == 0 && num_subaddresses == 1 && !has_zyphora_content)
     {
       txkey_pub = rct::rct2pk(hwdev.scalarmultKey(rct::pk2rct(single_dest_subaddress.m_spend_public_key), rct::sk2rct(tx_key)));
     }
@@ -966,10 +985,7 @@ namespace cryptonote
 
     std::vector<crypto::public_key> additional_tx_public_keys;
 
-    // we don't need to include additional tx keys if:
-    //   - all the destinations are standard addresses
-    //   - there's only one destination which is a subaddress
-    bool need_additional_txkeys = num_subaddresses > 0 && (num_stdaddresses > 0 || num_subaddresses > 1);
+    bool need_additional_txkeys = need_additional_tx_keys(num_stdaddresses, num_subaddresses, has_zyphora_content);
     if (need_additional_txkeys)
       CHECK_AND_ASSERT_MES(destinations.size() == additional_tx_keys.size(), false, "Wrong amount of additional tx keys");
 
@@ -984,9 +1000,9 @@ namespace cryptonote
     struct zy_out_pending_data
     {
       rct::key token_id_rct;       // plaintext token id point (known to sender only)
-      rct::key blind_r;            // s_j such that T = token_id_rct + blind_r*X
+      rct::scrubbed_key blind_r;   // s_j such that T = token_id_rct + blind_r*X
       rct::key T;                  // blinded_token_id of this output
-      rct::key amount_mask;        // mask used in this output's amount commitment (for balance proof)
+      rct::scrubbed_key amount_mask; // mask used in this output's amount commitment (for balance proof)
       rct::key amount_commitment;  // C = amount*T + amount_mask*G
     };
     std::vector<std::optional<zy_out_pending_data>> zy_out_pending(destinations.size());
@@ -1059,7 +1075,7 @@ namespace cryptonote
         MTRACE("Key derivation for output done");
 
         // Blinded token ID:  T = token_id + r*X
-        rct::key r = zyphora_derivation_to_scalar(derivation, output_index, "token_blind");
+        rct::scrubbed_key r = zyphora_derivation_to_scalar(derivation, output_index, "token_blind");
         rct::key rX = rct::scalarmultX(r);
         const rct::key& token_id_rct = rct::tid2rct(dst_entr.token_id);
         rct::key T;
@@ -1074,13 +1090,13 @@ namespace cryptonote
         // the recovered blinding scalar, so the CLSAG_GGX layer-1 (mask)
         // relation cancels cleanly. Mirrors Zano's
         // currency_format_utils.cpp:2456 (source_amount_commitment formula).
-        rct::key mask = zyphora_derivation_to_scalar(derivation, output_index, "amount_mask");
+        rct::scrubbed_key mask = zyphora_derivation_to_scalar(derivation, output_index, "amount_mask");
         rct::key amount_commitment = rct::commitToken(mask, T, dst_entr.amount);
         zout.amount_commitment = rct::rct2pk(amount_commitment);
         MTRACE("Amount commitment done");
 
         // Encrypted amount
-        rct::key enc_key = zyphora_derivation_to_scalar(derivation, output_index, "enc_amount");
+        rct::scrubbed_key enc_key = zyphora_derivation_to_scalar(derivation, output_index, "enc_amount");
         uint64_t enc_mask_64;
         memcpy(&enc_mask_64, enc_key.bytes, sizeof(uint64_t));
         zout.encrypted_amount = dst_entr.amount ^ enc_mask_64;
@@ -1149,10 +1165,12 @@ namespace cryptonote
     // outputs worth more (inflation). Ported/adapted from Zano
     // construct_tx_handle_ado + validate_token_operation_amount_commitment.
     bool     aop_required   = false;
-    rct::key aop_mask       = rct::zero();
-    rct::key aop_secret_x   = rct::zero();
+    rct::scrubbed_key aop_mask     = rct::zero();
+    rct::scrubbed_key aop_secret_x = rct::zero();
     rct::key aop_commitment = rct::zero(); // full TDO amount commitment C (used by the burn balance proof)
     crypto::token_id aop_token_id = crypto::null_tid; // mint token id, used as the surjection ring member
+    uint64_t burned_token_amount = 0;                    // burn_token: publicly declared amount destroyed...
+    crypto::token_id burned_token_id = crypto::null_tid; // ...and the token it is destroyed from
     if (tx.type == txtype::register_privacy_token || tx.type == txtype::mint_token || tx.type == txtype::burn_token)
     {
       tx_extra_token_descriptor_operation tdo{};
@@ -1194,15 +1212,17 @@ namespace cryptonote
       rct::key commitment_full = rct::identity();
       if (tx.type == txtype::burn_token)
       {
-        aop_mask = rct::skGen();
+        rct::skGen(aop_mask);
         const rct::key& token_pt = rct::tid2rct(token_id);
         commitment_full = rct::commitToken(aop_mask, token_pt, declared_amount);
         aop_commitment  = commitment_full;
+        burned_token_amount = declared_amount;
+        burned_token_id     = token_id;
       }
       else
       {
-        rct::key sum_masks     = rct::zero();
-        rct::key secret_x_mint = rct::zero();
+        rct::scrubbed_key sum_masks     = rct::zero();
+        rct::scrubbed_key secret_x_mint = rct::zero();
         {
           size_t out_idx = 0;
           for (const auto& d : destinations)
@@ -1211,7 +1231,7 @@ namespace cryptonote
             {
               const auto& op = *zy_out_pending[out_idx];
               sc_add(sum_masks.bytes, sum_masks.bytes, op.amount_mask.bytes);
-              rct::key r_amount;
+              rct::scrubbed_key r_amount;
               sc_mul(r_amount.bytes, op.blind_r.bytes, rct::d2h(d.amount).bytes);
               sc_add(secret_x_mint.bytes, secret_x_mint.bytes, r_amount.bytes);
               rct::addKeys(commitment_full, commitment_full, op.amount_commitment);
@@ -1257,6 +1277,49 @@ namespace cryptonote
     {
       LOG_ERROR("Transaction inputs money ("<< summary_inputs_money << ") less than outputs money (" << summary_outs_money << ")");
       return false;
+    }
+
+    // check token money: every privacy token must conserve EXACTLY, per token
+    // id -- spent == sent (+ the declared amount for a burn). Unlike native BDX
+    // there is no fee slack: the zy_balance_proof built below proves the
+    // commitment residual lies in span(G, X), and any per-token difference
+    // leaves a token_id term in it. The prover does not notice (it signs
+    // whatever secrets it is handed), so without this check we would return a
+    // tx that every node rejects. register/mint are exempt: their outputs are
+    // newly emitted and bound by the TDO amount commitment instead.
+    if (tx.type != txtype::register_privacy_token && tx.type != txtype::mint_token)
+    {
+      std::map<crypto::token_id, std::pair<uint64_t, uint64_t>> token_money; // token id -> (inputs, outputs)
+      const auto add_token_money = [](uint64_t& sum, uint64_t amount) {
+        if (amount > std::numeric_limits<uint64_t>::max() - sum)
+          return false;
+        sum += amount;
+        return true;
+      };
+      bool token_money_ok = true;
+      for (const auto& s : sources)
+        if (s.is_zyphora())
+          token_money_ok &= add_token_money(token_money[s.token_id].first, s.amount);
+      for (const auto& d : destinations)
+        if (d.is_zyphora())
+          token_money_ok &= add_token_money(token_money[d.token_id].second, d.amount);
+      if (tx.type == txtype::burn_token)
+        token_money_ok &= add_token_money(token_money[burned_token_id].second, burned_token_amount);
+      if (!token_money_ok)
+      {
+        LOG_ERROR("Cannot construct tx: privacy token amounts overflow");
+        return false;
+      }
+      for (const auto& [tid, money] : token_money)
+      {
+        if (money.first != money.second)
+        {
+          LOG_ERROR("Cannot construct tx: privacy token " << tid << " inputs (" << money.first
+                    << ") do not equal outputs" << (tx.type == txtype::burn_token && tid == burned_token_id ? " plus burned amount" : "")
+                    << " (" << money.second << ")");
+          return false;
+        }
+      }
     }
 
     // check for watch only wallet
@@ -1448,7 +1511,7 @@ namespace cryptonote
                   if (!std::holds_alternative<txout_to_key>(tx.vout[i].target))
                       continue;
                   if (tx.get_unlock_time(i) == 0 || tx.get_unlock_time(i) >= cryptonote::MAX_BLOCK_NUMBER)
-                      continue; // must be locked, and locked by BLOCK HEIGHT (see C-1)
+                      continue; // must be locked, and locked by BLOCK HEIGHT
                   if (tx.vout[i].amount < tokens::registration_collateral_amount(tx_params.nettype))
                       continue;
                   collateral_index = i;
@@ -1506,71 +1569,18 @@ namespace cryptonote
 
           }
 
-          // ── HF21: force the input-side mask delta to zero ───────────────────
-          // Pick one zyphora input (if any) and recompute its pseudo-output
-          // mask deterministically so that
-          //   sum(pseudo_out masks) == sum(new zyphora output masks)
-          // exactly, with no free/random residual left over. Output masks
-          // can't be adjusted this way (they're derivation-bound so the
-          // recipient can independently recompute them while scanning), so
-          // this must happen on the pseudo-output side, which has no such
-          // constraint. Mirrors Zano's generate_ZY_sig
-          // (currency_format_utils.cpp:2461-2472): forcing this G-component
-          // to zero lets the balance proof below be a plain two-leg Schnorr
-          // (secret_x over X, tx_key.sec over G) instead of a more complex
-          // joint (mask, secret_x) representation proof.
-          {
-            size_t balancing_idx = SIZE_MAX;
-            for (size_t i = 0; i < zy_pending.size(); ++i)
-              if (zy_pending[i]) { balancing_idx = i; break; }
-
-            if (balancing_idx != SIZE_MAX)
-            {
-              rct::key sum_out_masks = rct::zero();
-              for (const auto& op : zy_out_pending)
-                if (op)
-                  sc_add(sum_out_masks.bytes, sum_out_masks.bytes, op->amount_mask.bytes);
-
-              rct::key sum_other_in_masks = rct::zero();
-              for (size_t i = 0; i < zy_pending.size(); ++i)
-              {
-                if (!zy_pending[i] || i == balancing_idx)
-                  continue;
-                sc_add(sum_other_in_masks.bytes, sum_other_in_masks.bytes, zy_pending[i]->pseudo_amount_mask.bytes);
-              }
-
-              rct::key new_pseudo_mask;
-              sc_sub(new_pseudo_mask.bytes, sum_out_masks.bytes, sum_other_in_masks.bytes);
-
-              // burn_token: leave a G-residual of exactly aop_mask instead of
-              // zero, so that after the balance proof below subtracts the burn
-              // commitment (aop_commitment = declared_amount*token_id +
-              // aop_mask*G) the G-component cancels back to zero and the proof
-              // stays a plain two-leg Schnorr.
-              if (tx.type == txtype::burn_token)
-                sc_add(new_pseudo_mask.bytes, new_pseudo_mask.bytes, aop_mask.bytes);
-
-              auto& bp = *zy_pending[balancing_idx];
-              // real_mask = old_pseudo_mask + old_f  (since f = real_mask - pseudo_mask)
-              rct::key real_mask;
-              sc_add(real_mask.bytes, bp.pseudo_amount_mask.bytes, bp.amount_mask_diff.bytes);
-
-              rct::key new_f;
-              sc_sub(new_f.bytes, real_mask.bytes, new_pseudo_mask.bytes);
-
-              const rct::key token_id_pt = rct::tid2rct(sources[balancing_idx].token_id);
-              rct::key T_real = rct::blindTokenId(token_id_pt, bp.real_r);
-              rct::key new_pseudo_A = rct::commitToken(new_pseudo_mask, T_real, sources[balancing_idx].amount);
-
-              bp.pseudo_amount_mask = new_pseudo_mask;
-              bp.amount_mask_diff = new_f;
-              bp.pseudo_out_amount_commitment = new_pseudo_A;
-
-              // The recomputed pseudo-out commitment is carried solely in the
-              // ZY_sig, built below from this updated zy_pending entry -- there
-              // is no on-chain input field left to keep in sync.
-            }
-          }
+          // ── HF21: pseudo-output masks stay fresh random scalars ─────────────
+          // The G-component of the balance residual (sum of pseudo-out masks
+          // minus sum of zy output masks) is deliberately NOT forced to zero.
+          // Output masks are derivation-bound (the recipient recomputes them
+          // while scanning), so a deterministic pseudo-out mask would be a
+          // known value to a recipient who owns every token output of the tx
+          // (a send with no token change). They could then strip mask*G from
+          // the public pseudo_out_amount_commitment, leaving amount*T_real,
+          // and match it against each ring member's public blinded token id
+          // -- unmasking the real spend. Instead the random mask delta is
+          // carried as the G-leg secret of the linear-composition balance
+          // proof below.
 
           // HF21: shared binding message for ZY_sig and token surjection
           // proofs. Must match rct::verTokenProofs on the consensus side
@@ -1670,7 +1680,7 @@ namespace cryptonote
                 // Find which legitimate token source matches this output's token
                 // id: first the spent zy inputs, then the token-emission member.
                 size_t real_index = SIZE_MAX;
-                rct::key r;
+                rct::scrubbed_key r;
                 for (size_t i = 0; i < sources.size(); ++i)
                 {
                   if (source_to_ring_index[i] == SIZE_MAX)
@@ -1682,7 +1692,7 @@ namespace cryptonote
                     // when the underlying token ids match (T_j == token_id + s_j*X,
                     // ring[real_index] == pseudo_T_i == token_id + (real_r_i+pseudo_r_i)*X,
                     // since pseudo_T_i is now built as an offset from T_real, not raw token_id).
-                    rct::key real_plus_pseudo_r;
+                    rct::scrubbed_key real_plus_pseudo_r;
                     sc_add(real_plus_pseudo_r.bytes, zy_pending[i]->real_r.bytes, zy_pending[i]->pseudo_token_r.bytes);
                     sc_sub(r.bytes, out_p.blind_r.bytes, real_plus_pseudo_r.bytes);
                     break;
@@ -1724,18 +1734,21 @@ namespace cryptonote
           // destroyed by this spend. Required by verTokenProofs whenever the
           // tx has any zy input. Commitments are built as C = amount*T + mask*G
           // with T a per-input/per-output blinded token id (T = token_id +
-          // r*X, see rct::commitToken). The balancing-mask fixup above already
-          // forced the mask/G-component of this residual to exactly zero, so
-          // what's left is purely the X-component:
-          //   secret_x = Σ_inputs(real_r_i * amount_i) - Σ_outputs(r_j * amount_j)
+          // r*X, see rct::commitToken). The residual therefore lies in
+          // span(G, X):
+          //   mask_delta = Σ_inputs(pseudo_mask_i) - Σ_outputs(mask_j)   (over G)
+          //   secret_x   = Σ_inputs(real_r_i * amount_i) - Σ_outputs(r_j * amount_j)  (over X)
           // (each input's real_r_i is the SAME blinding scalar used to build
           // its pseudo_out_amount_commitment -- see T_real in the zy input
           // loop above; each output's r_j is its own token-id blinding scalar).
-          // generate_double_schnorr_sig binds knowledge of secret_x (over X)
-          // *and* knowledge of tx_key.sec (against tx_pub_key, over G) under
-          // one challenge, so the proof can't be detached from this specific
-          // transaction (tx_has_zyphora_content above guarantees tx_pub_key
-          // == tx_key.sec*G here, never the R=s*D compressed form).
+          // generate_linear_composition_proof shows P = mask_delta*G +
+          // secret_x*X: since token-id points are hash-to-point, P lying in
+          // span(G, X) proves the token-id component of the residual is zero.
+          // mask_delta is intentionally random (see the pseudo-output note
+          // above) so the recipient of the tx's token outputs learns nothing
+          // about which ring member is the real spend. Binding to this exact
+          // tx comes from token_proof_message, which hashes the finalized tx
+          // (prefix hash included, hence the tx pubkey too).
           {
             bool has_zy_inputs = false;
             for (const auto& p : zy_pending)
@@ -1743,51 +1756,55 @@ namespace cryptonote
 
             if (has_zy_inputs)
             {
-              rct::key sum_in_C = rct::zero();
-              rct::key secret_x_in = rct::zero();
+              rct::key sum_in_C = rct::identity();
+              rct::scrubbed_key secret_x_in = rct::zero();
+              rct::scrubbed_key mask_delta = rct::zero();
               for (size_t i = 0; i < zy_pending.size(); ++i)
               {
                 const auto& p = zy_pending[i];
                 if (!p)
                   continue;
                 rct::addKeys(sum_in_C, sum_in_C, p->pseudo_out_amount_commitment);
-                rct::key r_amount;
+                rct::scrubbed_key r_amount;
                 sc_mul(r_amount.bytes, p->real_r.bytes, rct::d2h(sources[i].amount).bytes);
                 sc_add(secret_x_in.bytes, secret_x_in.bytes, r_amount.bytes);
+                sc_add(mask_delta.bytes, mask_delta.bytes, p->pseudo_amount_mask.bytes);
               }
 
-              rct::key sum_out_C = rct::zero();
-              rct::key secret_x_out = rct::zero();
+              rct::key sum_out_C = rct::identity();
+              rct::scrubbed_key secret_x_out = rct::zero();
               for (size_t j = 0; j < zy_out_pending.size(); ++j)
               {
                 const auto& op = zy_out_pending[j];
                 if (!op)
                   continue;
                 rct::addKeys(sum_out_C, sum_out_C, op->amount_commitment);
-                rct::key r_amount;
+                rct::scrubbed_key r_amount;
                 sc_mul(r_amount.bytes, op->blind_r.bytes, rct::d2h(destinations[j].amount).bytes);
                 sc_add(secret_x_out.bytes, secret_x_out.bytes, r_amount.bytes);
+                sc_sub(mask_delta.bytes, mask_delta.bytes, op->amount_mask.bytes);
               }
 
               rct::key P;
               rct::subKeys(P, sum_in_C, sum_out_C);
 
-              rct::key secret_x;
+              rct::scrubbed_key secret_x;
               sc_sub(secret_x.bytes, secret_x_in.bytes, secret_x_out.bytes);
 
               if (tx_params.tx_type == txtype::burn_token)
               {
-                // Subtract the publicly-declared burn commitment from the
-                // residual. The input-mask fixup above already injected aop_mask
-                // as the G-residual, so this subtraction cancels the G-component
-                // to zero, leaving P == secret_x*X for the two-leg Schnorr below.
+                // Subtract the publicly-declared burn commitment
+                // (aop_commitment = declared_amount*token_id + aop_mask*G, no
+                // X-component) from the residual; its mask joins the G-leg
+                // secret of the representation proof below.
                 rct::subKeys(P, P, aop_commitment);
+                sc_sub(mask_delta.bytes, mask_delta.bytes, aop_mask.bytes);
               }
 
               rct::zy_balance_proof bal{};
               bal.P = P;
-              if (!crypto::generate_double_schnorr_sig(token_proof_message, P, secret_x,
-                                                        rct::pk2rct(txkey_pub), rct::sk2rct(tx_key), bal.dss))
+              if (!crypto::generate_linear_composition_proof(token_proof_message, P,
+                                                             mask_delta, secret_x, bal.lcp))
               {
                 LOG_ERROR("Failed to generate zy_balance_proof");
                 return false;
@@ -1803,7 +1820,13 @@ namespace cryptonote
           // on its own. See token_proofs.h's vector_ug_aggregation_proof_s for
           // the full design (adapted from Zano's zy_outs_range_proof).
           {
-            rct::keyV amounts, real_masks, aux_masks, real_commitments, tags;
+            // Amounts and masks are secret: keep them in wiped vectors, reserved
+            // once so that push_back never reallocates and strands a copy.
+            rct::scrubbed_keyV amounts, real_masks, aux_masks;
+            rct::keyV real_commitments, tags;
+            amounts.reserve(zy_out_pending.size());
+            real_masks.reserve(zy_out_pending.size());
+            aux_masks.reserve(zy_out_pending.size());
             for (size_t j = 0; j < zy_out_pending.size(); ++j)
             {
               if (!zy_out_pending[j])
@@ -1811,7 +1834,7 @@ namespace cryptonote
               const auto& out_p = zy_out_pending[j].value();
               amounts.push_back(rct::d2h(destinations[j].amount));
               real_masks.push_back(out_p.amount_mask);
-              aux_masks.push_back(rct::skGen());
+              rct::skGen(aux_masks.emplace_back());
               real_commitments.push_back(out_p.amount_commitment);
               // tags[j] must be this output's own T (not the plaintext
               // token_id) -- it's the base real_commitments[j] was actually
@@ -1864,16 +1887,18 @@ namespace cryptonote
                   << " tx");
           }
 
-          // ── HF21: token ownership proof for mint_token ──────────────────────
-          // No token balance proof is generated: mint mints the token from
-          // nothing (no token inputs), so there is no token in==out equation.
-          // The minted amount is constrained by the amount-commitment proof
-          // above + the supply cap; the native (BDX) side that pays the fee is
-          // balanced by the standard RingCT signature (genRctSimple) below.
-          if (tx_params.tx_type == txtype::mint_token || tx_params.tx_type == txtype::update_token)
+          // ── HF21: token ownership proof (register + mint + update) ──────────
+          // Schnorr signature with the owner spend key over the tx prefix hash,
+          // verified on-chain against descriptor.owner. For mint/update it
+          // proves the owner authorized the emission/change (mint has no token
+          // in==out balance equation: the minted amount is constrained by the
+          // amount-commitment proof above + the supply cap, and the native BDX
+          // fee side is balanced by genRctSimple below). For register it binds
+          // the initial-supply outputs (covered by the prefix hash) to the
+          // DECLARED owner, so a mempool watcher cannot replay the registration
+          // with the supply redirected to their own outputs.
+          if (tx_params.tx_type == txtype::register_privacy_token || tx_params.tx_type == txtype::mint_token || tx_params.tx_type == txtype::update_token)
           {
-            // Prove the token owner authorized this emission (Schnorr over the
-            // owner's spend key, verified on-chain against descriptor.owner).
             rct::token_operation_ownership_proof ownership_proof{};
             if (!crypto::generate_schnorr_sig(rct::hash2rct(tx_prefix_hash), rct::pk2rct(sender_account_keys.m_account_address.m_spend_public_key), rct::sk2rct(sender_account_keys.m_spend_secret_key), ownership_proof.sig))
             {
@@ -1881,7 +1906,7 @@ namespace cryptonote
               return false;
             }
             tx.token_proofs.push_back(std::move(ownership_proof));
-            MINFO("Attached ownership proof for mint_token/update_token tx: " << get_transaction_hash(tx));
+            MINFO("Attached ownership proof for register/mint/update token tx: " << get_transaction_hash(tx));
           }
           } // if (!zero_secret_key)
 
@@ -1916,7 +1941,7 @@ namespace cryptonote
       size_t num_subaddresses = 0;
       account_public_address single_dest_subaddress;
       classify_addresses(destinations, change_addr, num_stdaddresses, num_subaddresses, single_dest_subaddress);
-      bool need_additional_txkeys = num_subaddresses > 0 && (num_stdaddresses > 0 || num_subaddresses > 1);
+      bool need_additional_txkeys = need_additional_tx_keys(num_stdaddresses, num_subaddresses, tx_has_zyphora_content(tx_params, sources, destinations));
       if (need_additional_txkeys)
       {
         additional_tx_keys.clear();

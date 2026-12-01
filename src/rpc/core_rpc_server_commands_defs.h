@@ -2345,7 +2345,7 @@ namespace cryptonote::rpc {
   ///   - `key_image` -- The key image of the transaction that is blacklisted on the network.
   ///   - `unlock_height` -- The height at which the key image is removed from the blacklist and becomes spendable.
   ///   - `amount` -- The total amount of locked Beldex in atomic units in this blacklisted stake.
-  struct GET_MASTER_NODE_BLACKLISTED_KEY_IMAGES : NO_ARGS
+  struct GET_MASTER_NODE_BLACKLISTED_KEY_IMAGES : PUBLIC, NO_ARGS
   {
     static constexpr auto names() { return NAMES("get_master_node_blacklisted_key_images"); }
   };
@@ -2652,6 +2652,8 @@ namespace cryptonote::rpc {
   /// Returns the current state of a registered privacy token.
   /// Input:  token_id (hex-encoded 32-byte public key)
   /// Output: ticker, full_name, owner, current_supply, total_max_supply,
+  ///         total_minted (cumulative issuance; never reduced by burns),
+  ///         remaining_mintable (total_max_supply - total_minted),
   ///         decimal_point, operation_count
   struct GET_TOKEN_INFO : PUBLIC
   {

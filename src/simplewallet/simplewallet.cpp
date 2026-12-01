@@ -203,23 +203,44 @@ namespace
     }
 
     std::optional<token_display_info> result;
-    try
+
+    // Prefer the wallet's own chain-validated metadata. The decimal point
+    // is committed into the token_id (get_or_calculate_token_id hashes the whole
+    // descriptor), so a value the wallet recorded from a registration it scanned
+    // cannot be spoofed by a malicious daemon. Only when the wallet has not seen
+    // the registration do we fall back to the unauthenticated get_token_info RPC
+    // -- and in that case the decimal used to scale amounts is NOT verified.
+    if (const auto validated = wallet.get_validated_token_info(token_id))
     {
-      const std::string token_hex = tools::type_to_hex(token_id);
-      const auto res = wallet.json_rpc("get_token_info", {{"token_id", token_hex}});
-
-      if (!res.contains("decimal_point") || !res["decimal_point"].is_number_unsigned())
-        return std::nullopt;
-
       token_display_info info{};
-      info.decimal_point = static_cast<uint8_t>(res["decimal_point"].get<unsigned>());
-      if (res.contains("ticker") && res["ticker"].is_string())
-        info.ticker = res["ticker"].get<std::string>();
+      info.decimal_point = validated->decimal_point;
+      info.ticker        = validated->ticker;
       result = std::move(info);
     }
-    catch (const std::exception&)
+    else
     {
-      return std::nullopt;
+      try
+      {
+        const std::string token_hex = tools::type_to_hex(token_id);
+        const auto res = wallet.json_rpc("get_token_info", {{"token_id", token_hex}});
+
+        if (!res.contains("decimal_point") || !res["decimal_point"].is_number_unsigned())
+          return std::nullopt;
+
+        token_display_info info{};
+        info.decimal_point = static_cast<uint8_t>(res["decimal_point"].get<unsigned>());
+        if (res.contains("ticker") && res["ticker"].is_string())
+          info.ticker = res["ticker"].get<std::string>();
+        result = std::move(info);
+
+        MWARNING("Token " << token_hex << " decimals came from the daemon (unverified): the wallet "
+                 "has not scanned this token's registration, so a malicious node could misreport its "
+                 "decimal point. Treat typed/displayed amounts for this token with caution.");
+      }
+      catch (const std::exception&)
+      {
+        return std::nullopt;
+      }
     }
 
     // Only cache successful lookups: the token may not be registered on the
@@ -6152,13 +6173,16 @@ std::array<std::string, sizeof...(Prefixes)> eat_named_arguments(std::vector<std
   return { eat_named_argument(args, prefixes)... };
 }
 //----------------------------------------------------------------------------------------------------
-bool simple_wallet::confirm_and_send_tx(std::vector<cryptonote::address_parse_info> const &dests, std::vector<tools::wallet2::pending_tx> &ptx_vector, bool flash, uint64_t lock_time_in_blocks, uint64_t unlock_block, bool called_by_mms)
+bool simple_wallet::confirm_and_send_tx(std::vector<cryptonote::address_parse_info> const &dests, std::vector<tools::wallet2::pending_tx> &ptx_vector, bool flash, uint64_t lock_time_in_blocks, uint64_t unlock_block, bool called_by_mms, const std::string &required_notice)
 {
   if (ptx_vector.empty())
     return false;
 
-  // if more than one tx necessary, prompt user to confirm
-  if (m_wallet->always_confirm_transfers() || ptx_vector.size() > 1)
+  // if more than one tx necessary, prompt user to confirm. A non-empty
+  // required_notice describes an irreversible effect the generic summary below
+  // does not show (a token burn, a token ownership transfer): it is always
+  // shown and always confirmed, even with always-confirm-transfers disabled.
+  if (m_wallet->always_confirm_transfers() || ptx_vector.size() > 1 || !required_notice.empty())
   {
       uint64_t total_sent = 0;
       uint64_t total_fee = 0;
@@ -6185,6 +6209,8 @@ bool simple_wallet::confirm_and_send_tx(std::vector<cryptonote::address_parse_in
       }
 
       std::stringstream prompt;
+      if (!required_notice.empty())
+        prompt << "\n" << required_notice << "\n";
       std::set<uint32_t> subaddr_indices;
       for (size_t n = 0; n < ptx_vector.size(); ++n)
       {
@@ -8078,6 +8104,8 @@ bool simple_wallet::tokens_by_owner(const std::vector<std::string>& args_)
           {"full_name", info_res.value("full_name", "")},
           {"total_max_supply", info_res.value("total_max_supply", (uint64_t)0)},
           {"current_supply", info_res.value("current_supply", (uint64_t)0)},
+          {"total_minted", info_res.value("total_minted", (uint64_t)0)},
+          {"remaining_mintable", info_res.value("remaining_mintable", (uint64_t)0)},
           {"decimal_point", info_res.value("decimal_point", 0)},
           {"meta_info", info_res.value("meta_info", "")}
         };
@@ -8274,9 +8302,30 @@ bool simple_wallet::mint_token(const std::vector<std::string>& args_)
     return false;
   }
 
+  // The supply cap is on cumulative issuance: burned tokens do not restore
+  // mint headroom. Fail early with a clear message instead of letting the
+  // daemon reject the tx. (Older daemons don't report remaining_mintable; the
+  // consensus check still applies there.)
+  if (info_res.contains("remaining_mintable") && info_res["remaining_mintable"].is_number_unsigned())
+  {
+    const uint64_t remaining = info_res["remaining_mintable"].get<uint64_t>();
+    if (amount > remaining)
+    {
+      fail_msg_writer() << tr("Mint amount exceeds the remaining mintable supply: ")
+                        << print_token_amount(remaining, decimal_point)
+                        << tr(" (burned tokens cannot be minted again)");
+      return false;
+    }
+  }
+
+  // Minted tokens always go to the wallet's primary address (the owner key's
+  // own address), same as the wallet RPC. The current account only selects
+  // which BDX outputs pay the fee. Minting to subaddress (account, 0) would be
+  // a single-subaddress token destination, which the recipient scan cannot
+  // currently find.
   cryptonote::address_parse_info dest_info{};
-  dest_info.address = m_wallet->get_subaddress({m_current_subaddress_account, 0});
-  dest_info.is_subaddress = (m_current_subaddress_account != 0);
+  dest_info.address = m_wallet->get_account().get_keys().m_account_address;
+  dest_info.is_subaddress = false;
 
   SCOPED_WALLET_UNLOCK();
 
@@ -8321,7 +8370,7 @@ bool simple_wallet::mint_token(const std::vector<std::string>& args_)
         << "Token emission submitted\n"
         << "  Token ID: " << tools::type_to_hex(token_id) << "\n"
         << "  Amount:   " << print_token_amount(amount, decimal_point) << " (" << amount << " atomic units)\n"
-        << "  To:       " << m_wallet->get_subaddress_as_str({m_current_subaddress_account, 0});
+        << "  To:       " << m_wallet->get_subaddress_as_str({0, 0});
   }
   catch (const std::exception& e)
   {
@@ -8451,7 +8500,16 @@ bool simple_wallet::burn_token(const std::vector<std::string>& args_)
     self_info.address       = m_wallet->get_subaddress({m_current_subaddress_account, 0});
     self_info.is_subaddress = m_current_subaddress_account != 0;
 
-    if (!confirm_and_send_tx({self_info}, ptx_vector, priority == tools::tx_priority_flash))
+    // A burn destroys tokens for good, so the token and amount are always
+    // shown and confirmed before anything is signed or relayed.
+    std::string burn_notice = tr("WARNING: this permanently destroys the tokens below and cannot be undone.");
+    for (const auto& burn : burn_requests)
+    {
+      burn_notice += "\n  Token ID:    " + tools::type_to_hex(burn.token_id);
+      burn_notice += "\n  Burn amount: " + burn.formatted_amount + (!burn.ticker.empty() ? " " + burn.ticker : "");
+    }
+
+    if (!confirm_and_send_tx({self_info}, ptx_vector, priority == tools::tx_priority_flash, 0, 0, false, burn_notice))
       return false;
 
     auto success = success_msg_writer(true);
@@ -8545,9 +8603,11 @@ bool simple_wallet::update_token(const std::vector<std::string>& args_)
   }
   adb.meta_info = file_adb.meta_info;
   // Allow transferring ownership if the owner in the JSON file is different
+  const crypto::public_key current_owner = adb.owner;
   if (file_adb.owner != crypto::null_pkey) {
     adb.owner = file_adb.owner;
   }
+  const bool owner_changed = adb.owner != current_owner;
   SCOPED_WALLET_UNLOCK();
 
   try
@@ -8580,14 +8640,28 @@ bool simple_wallet::update_token(const std::vector<std::string>& args_)
     self_info.address      = m_wallet->get_subaddress({m_current_subaddress_account, 0});
     self_info.is_subaddress = m_current_subaddress_account != 0;
 
-    if (!confirm_and_send_tx({self_info}, ptx_vector, priority == tools::tx_priority_flash))
+    // Handing the token to another key cannot be reversed by this wallet, so
+    // the new owner is always shown and confirmed before anything is signed.
+    std::string owner_notice;
+    if (owner_changed)
+    {
+      owner_notice = tr("WARNING: this transfers ownership of the token to a different key. This wallet will no longer control the token and cannot undo the transfer.");
+      owner_notice += "\n  Token ID:      " + tools::type_to_hex(token_id);
+      owner_notice += "\n  Current owner: " + tools::type_to_hex(current_owner);
+      owner_notice += "\n  New owner:     " + tools::type_to_hex(adb.owner);
+    }
+
+    if (!confirm_and_send_tx({self_info}, ptx_vector, priority == tools::tx_priority_flash, 0, 0, false, owner_notice))
       return false;
 
-    success_msg_writer(true)
-        << "Token metainfo successfully updated\n"
+    auto success = success_msg_writer(true);
+    success
+        << "Token update submitted\n"
         << "  Token ID:     " << tools::type_to_hex(token_id) << "\n"
         << "  Ticker:       " << adb.ticker << "\n"
         << "  Full name:    " << adb.full_name;
+    if (owner_changed)
+      success << "\n  New owner:    " << tools::type_to_hex(adb.owner);
   }
   catch (const std::exception& e)
   {
@@ -9244,9 +9318,13 @@ bool simple_wallet::accept_loaded_tx(const std::function<size_t()> get_num_txes,
   std::unordered_map<cryptonote::account_public_address, dest_info> dests;
   int first_known_non_zero_change_index = -1;
   std::string payment_id_string = "";
+  // surface the transaction type/operation so a mint, burn or ownership
+  // transfer cannot be presented to the signer as a plain fee-only transfer.
+  std::set<std::string> tx_operations;
   for (size_t n = 0; n < get_num_txes(); ++n)
   {
     const wallet::tx_construction_data &cd = get_tx(n);
+    tx_operations.insert(cryptonote::transaction_prefix::type_to_string(cd.tx_type));
 
     std::vector<tx_extra_field> tx_extra_fields;
     bool has_encrypted_payment_id = false;
@@ -9319,6 +9397,17 @@ bool simple_wallet::accept_loaded_tx(const std::function<size_t()> get_num_txes,
 
     if (cd.change_dts.amount > 0)
     {
+      // do not trust the (possibly compromised) preparing wallet's claim
+      // that this output is "change". A real change output must resolve to one
+      // of this wallet's own subaddresses; otherwise a payment to a third party
+      // could be subtracted from the displayed amount and shown as change.
+      if (!m_wallet->get_subaddress_index(cd.change_dts.addr))
+      {
+        fail_msg_writer() << tr("Refusing to sign: the claimed change address does not belong to this wallet "
+                                "(a compromised watch-only wallet may be trying to disguise a payment to a third "
+                                "party as your change)");
+        return false;
+      }
       auto it = dests.find(cd.change_dts.addr);
       if (it == dests.end())
       {
@@ -9356,6 +9445,14 @@ bool simple_wallet::accept_loaded_tx(const std::function<size_t()> get_num_txes,
         auto it = dests.find(cd.change_dts.addr);
         if (it != dests.end())
         {
+          // a token-only transfer can have zero native change, so the
+          // check above may not have run. Re-verify the change address is ours
+          // with our own keys before crediting this token amount as change.
+          if (!m_wallet->get_subaddress_index(cd.change_dts.addr))
+          {
+            fail_msg_writer() << tr("Refusing to sign: the claimed token change address does not belong to this wallet");
+            return false;
+          }
           changes[token_id] += token_change;
           it->second.amounts[token_id] -= token_change;
           if (it->second.amounts[token_id] == 0)
@@ -9428,7 +9525,15 @@ bool simple_wallet::accept_loaded_tx(const std::function<size_t()> get_num_txes,
     total_amounts_str += format_amount_with_token_id(*m_wallet, amt, token_id == crypto::null_tid ? "" : tools::type_to_hex(token_id), true);
   }
   
-  std::string prompt_str = (boost::format(tr("Loaded %lu transactions, for %s, fee %s, %s, %s, with min ring size %lu, %s. %sIs this okay?")) % (unsigned long)get_num_txes() % total_amounts_str % print_money(fee) % dest_string % change_string % (unsigned long)min_ring_size % payment_id_string % extra_message).str();
+  std::string operation_string;
+  for (const auto& op : tx_operations)
+  {
+    if (!operation_string.empty())
+      operation_string += ", ";
+    operation_string += op;
+  }
+
+  std::string prompt_str = (boost::format(tr("Loaded %lu transactions (operation: %s), for %s, fee %s, %s, %s, with min ring size %lu, %s. %sIs this okay?")) % (unsigned long)get_num_txes() % operation_string % total_amounts_str % print_money(fee) % dest_string % change_string % (unsigned long)min_ring_size % payment_id_string % extra_message).str();
   return command_line::is_yes(input_line(prompt_str, true));
 }
 //----------------------------------------------------------------------------------------------------

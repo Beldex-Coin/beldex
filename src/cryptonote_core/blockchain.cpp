@@ -255,6 +255,20 @@ bool Blockchain::scan_outputkeys_for_indexes(const txin_to_key& tx_in_to_key, vi
         else
           output_index = m_db->get_output_key(tx_in_to_key.amount, i);
 
+        // A native (BDX) ring must not contain privacy-token outputs. Native
+        // and token amount==0 outputs share one index space, so a mis-built native
+        // ring could reference a token output -- a decoy any observer can recognise
+        // and discard, weakening the ring. Reject it at consensus so this cannot
+        // depend on every wallet selecting decoys correctly. A non-null
+        // blinded_token_id marks a token output (legacy outputs are all null_tid),
+        // so this only ever triggers once privacy tokens exist.
+        if (output_index.blinded_token_id != crypto::null_tid)
+        {
+          MERROR_VER("Native input ring member at absolute offset " << i
+              << " is a privacy-token output; token outputs are not valid members of a native ring");
+          return false;
+        }
+
         // call to the passed boost visitor to grab the public key for the output
         if (!vis.handle_output(output_index.unlock_time, output_index.pubkey, output_index.commitment))
         {
@@ -654,22 +668,31 @@ bool Blockchain::init(BlockchainDB* db, sqlite3 *bns_db, const network_type nett
       ++num_popped_blocks;
       block popped_block;
       std::vector<transaction> popped_txs;
+      const bool stop_batch = m_db->batch_start();
       try
       {
-        m_db->pop_block(popped_block, popped_txs);
+        std::string rewind_reason;
+        if (!pop_block_and_rewind_tokens(*m_db, popped_block, popped_txs, &rewind_reason))
+          throw std::runtime_error("Failed to rewind token state: " + rewind_reason);
       }
       // anything that could cause this to throw is likely catastrophic,
       // so we re-throw
       catch (const std::exception& e)
       {
         MFATAL("Error popping block from blockchain: " << e.what());
+        if (stop_batch)
+          m_db->batch_abort();
         throw;
       }
       catch (...)
       {
         MFATAL("Error popping block from blockchain, throwing!");
+        if (stop_batch)
+          m_db->batch_abort();
         throw;
       }
+      if (stop_batch)
+        m_db->batch_stop();
     }
   }
   if (num_popped_blocks > 0)
@@ -689,6 +712,7 @@ bool Blockchain::init(BlockchainDB* db, sqlite3 *bns_db, const network_type nett
     if (!update_next_cumulative_weight_limit())
       return false;
   }
+  update_token_tx_extra_parsing();
 
   if (bns_db && !m_bns_db.init(this, nettype, bns_db))
   {
@@ -842,7 +866,6 @@ block Blockchain::pop_block_from_blockchain()
 
   CHECK_AND_ASSERT_THROW_MES(m_db->height() > 1, "Cannot pop the genesis block");
   const uint64_t popped_height = m_db->height() - 1; // height of the block being popped (before pop)
-  const hf popped_hf = get_network_version(m_db->height() - 1);
 
   try
   {
@@ -861,7 +884,11 @@ block Blockchain::pop_block_from_blockchain()
     throw;
   }
 
-  if (popped_hf >= feature::PRIVACY_TOKENS)
+  // Always rewind: the undo record is keyed by height and is absent when no
+  // token operations were applied there, so this is a no-op for such blocks.
+  // Do not gate on get_network_version(popped_height): that reflects the
+  // current fork table, which can differ from the rules the block was applied
+  // under, and would then skip an undo that is needed.
   {
     std::string rewind_reason;
     CHECK_AND_ASSERT_THROW_MES(
@@ -906,6 +933,7 @@ block Blockchain::pop_block_from_blockchain()
   m_blocks_txs_check.clear();
 
   CHECK_AND_ASSERT_THROW_MES(update_next_cumulative_weight_limit(), "Error updating next cumulative weight limit");
+  update_token_tx_extra_parsing();
   m_tx_pool.on_blockchain_dec();
   invalidate_block_template_cache();
   return popped_block;
@@ -928,6 +956,7 @@ bool Blockchain::reset_and_set_genesis_block(const block& b)
   add_new_block(b, bvc, nullptr /*checkpoint*/);
   if (!update_next_cumulative_weight_limit())
     return false;
+  update_token_tx_extra_parsing();
   return bvc.m_added_to_main_chain && !bvc.m_verifivation_failed;
 }
 //------------------------------------------------------------------
@@ -1380,6 +1409,16 @@ bool Blockchain::prevalidate_miner_transaction(const block& b, uint64_t height, 
     return false;
   }
   MDEBUG("Miner tx hash: " << get_transaction_hash(b.miner_tx));
+
+  // A coinbase may only pay to native outputs. A tx_out_zyphora output carries its own amount
+  // commitment and blinded token id, which the DB stores as-is; in a coinbase nothing proves
+  // either of them, so such an output must never be accepted. This applies at every height:
+  // before the privacy-token branch the DB refused any non-txout_to_key output outright.
+  for (const auto& out : b.miner_tx.vout)
+    CHECK_AND_ASSERT_MES(std::holds_alternative<txout_to_key>(out.target), false, "coinbase transaction output has a non-native target type");
+
+  CHECK_AND_ASSERT_MES(b.miner_tx.zy_sig.empty() && b.miner_tx.token_proofs.empty(), false, "coinbase transaction carries privacy-token signatures or proofs");
+
   CHECK_AND_ASSERT_MES(b.miner_tx.unlock_time == height + MINED_MONEY_UNLOCK_WINDOW, false, "coinbase transaction transaction has the wrong unlock time=" << b.miner_tx.unlock_time << ", expected " << height + MINED_MONEY_UNLOCK_WINDOW);
 
   if (hf_version >= hf::hf13_checkpointing)
@@ -3055,6 +3094,12 @@ hf Blockchain::get_network_version(std::optional<uint64_t> height) const {
 }
 
 //------------------------------------------------------------------
+void Blockchain::update_token_tx_extra_parsing()
+{
+  // The version the next block (and so the pool) is validated under.
+  cryptonote::set_token_tx_extra_fields_enabled(get_network_version() >= feature::PRIVACY_TOKENS);
+}
+//------------------------------------------------------------------
 void Blockchain::flush_invalid_blocks()
 {
   LOG_PRINT_L3("Blockchain::" << __func__);
@@ -3430,18 +3475,30 @@ bool Blockchain::check_tx_outputs(const transaction& tx, tx_verification_context
 
     if(tx.type == txtype::register_privacy_token)
     {
-      // Initial registration of a new token requires an amount-commitment proof binding the declared total supply to the output commitments,
-      // but does not require an ownership proof since the token is not yet owned by anyone.
-      // Again, the cryptographic verification of the amount-commitment proof happens in validate_tx_token_operations_against_db();
+      // Initial registration of a new token requires an amount-commitment proof
+      // binding the declared total supply to the output commitments, and an
+      // ownership signature by the DECLARED owner over the tx prefix hash. The
+      // prefix hash covers vout, so a mempool watcher cannot rebroadcast a
+      // copied registration with the initial supply redirected to their own
+      // outputs. Again, the cryptographic verification of both happens in
+      // validate_tx_token_operations_against_db();
       // here we only do a cheap structural presence check for early rejection.
       bool has_amount_commitment = false;
-      for (const auto& proof : tx.token_proofs)      
+      bool has_ownership         = false;
+      for (const auto& proof : tx.token_proofs)
       {
-        if (std::holds_alternative<rct::token_operation_proof>(proof)) { has_amount_commitment = true; }
+        if (std::holds_alternative<rct::token_operation_proof>(proof))           { has_amount_commitment = true; }
+        if (std::holds_alternative<rct::token_operation_ownership_proof>(proof)) { has_ownership          = true; }
       }
       if (!has_amount_commitment)
       {
         MERROR_VER("Token registration tx missing amount-commitment proof");
+        tvc.m_invalid_input = true;
+        return false;
+      }
+      if (!has_ownership)
+      {
+        MERROR_VER("Token registration tx missing ownership proof");
         tvc.m_invalid_input = true;
         return false;
       }
@@ -3634,6 +3691,13 @@ bool Blockchain::check_tx_inputs(transaction& tx, tx_verification_context &tvc, 
     MERROR_VER("Privacy-token content present before hard-fork activation in tx " << get_transaction_hash(tx));
     tvc.m_invalid_input  = true;
     tvc.m_verbose_error  = "privacy-token content before HF activation";
+    return false;
+  }
+  if (tx_has_misplaced_privacy_token_content(tx))
+  {
+    MERROR_VER("Privacy-token content in tx type " << tx.type << " in tx " << get_transaction_hash(tx));
+    tvc.m_invalid_input  = true;
+    tvc.m_verbose_error  = "privacy-token content is only allowed in standard and token transactions";
     return false;
   }
   {
@@ -4550,6 +4614,12 @@ bool Blockchain::check_tx_input_zy(const txin_zy_input& txin, const crypto::hash
         return false;
       }
 
+      if (blinded_token_id == crypto::null_tid)
+      {
+        MERROR_VER("Zyphora input ring member is a native output, not a privacy-token output");
+        return false;
+      }
+
       m_output_keys.push_back(rct::ctkey({rct::pk2rct(pubkey), commitment}));
       m_output_blinded_token_ids.push_back(blinded_token_id);
       return true;
@@ -4927,6 +4997,8 @@ bool Blockchain::handle_block_to_main_chain(const block& bl, const crypto::hash&
 
   std::vector<std::pair<transaction, blobdata>> txs;
   std::unordered_map<crypto::token_id, token_consensus_state> pending_token_states;
+  // Tokens that already have a register/mint/update operation in this block.
+  std::unordered_set<crypto::token_id> exclusive_token_ops;
   key_images_container keys;
 
   uint64_t fee_summary = 0;
@@ -5038,6 +5110,17 @@ bool Blockchain::handle_block_to_main_chain(const block& bl, const crypto::hash&
     // Gather and validate token descriptor operations carried in tx.extra.
     if (get_network_version() >= feature::PRIVACY_TOKENS)
     {
+      {
+        std::string exclusivity_reason;
+        if (!check_block_token_op_exclusivity(tx, exclusive_token_ops, exclusivity_reason))
+        {
+          MERROR_VER("Block with id: " << id << " rejected at tx " << tx_id << ": " << exclusivity_reason);
+          bvc.m_verifivation_failed = true;
+          return_tx_to_pool(txs);
+          return false;
+        }
+      }
+
       size_t op_index = 0;
       tx_extra_token_descriptor_operation op{};
       while (cryptonote::get_token_descriptor_operation_from_tx_extra(tx.extra, op, op_index++))
@@ -5214,6 +5297,7 @@ bool Blockchain::handle_block_to_main_chain(const block& bl, const crypto::hash&
     MGINFO_RED("Failed to update next cumulative weight limit");
     return false;
   }
+  update_token_tx_extra_parsing();
 
   const hf blk_hf = get_network_version(new_height - 1);
 

@@ -38,6 +38,14 @@ bool verify_token_amount_commitment(const transaction& tx,
                                     const crypto::token_id& token_id,
                                     uint64_t declared_amount,
                                     std::string& reason)
+// The rct decode helpers (scalarmultKey/subKeys/addKeys) throw
+// std::runtime_error on an invalid point encoding, and the fields fed to them
+// here (op.amount_commitment, op.token_id, output amount_commitments) are
+// attacker-supplied. Nothing between this function and the network entry
+// points catches, so an uncaught throw unwinds tx/block processing without
+// ever marking the tx invalid. Consensus validation must return false, never
+// throw.
+try
 {
   if (!op.field_is_set(token_field_amount_commitment))
   {
@@ -120,6 +128,11 @@ bool verify_token_amount_commitment(const transaction& tx,
 
   return true;
 }
+catch (const std::exception& e)
+{
+  reason = std::string("token amount-commitment verification error: ") + e.what();
+  return false;
+}
 
 void set_reason(std::string* reason, std::string value)
 {
@@ -187,6 +200,15 @@ bool validate_token_descriptor_operation(const tx_extra_token_descriptor_operati
     return false;
   }
 
+  // Each operation must carry the fields it needs and nothing else. A field an
+  // operation does not use is never validated (e.g. a descriptor inside a mint
+  // or burn, which apply_token_operation_to_state ignores), yet it is stored on
+  // chain and served by RPC as if it described the token.
+  auto carries_only = [&op](uint8_t allowed) {
+    return (op.fields & static_cast<uint8_t>(~allowed)) == 0;
+  };
+  constexpr const char* unused_field = "token descriptor operation sets a field its operation type does not use";
+
   switch (op.operation_type)
   {
     case token_descriptor_operation_type::register_token:
@@ -200,6 +222,11 @@ bool validate_token_descriptor_operation(const tx_extra_token_descriptor_operati
         reason = "register_token must not carry an explicit token_id; it is derived from the descriptor";
         return false;
       }
+      if (!carries_only(token_field_descriptor | token_field_token_id_salt | token_field_amount_commitment))
+      {
+        reason = unused_field;
+        return false;
+      }
       break;
 
     case token_descriptor_operation_type::mint_token:
@@ -207,6 +234,11 @@ bool validate_token_descriptor_operation(const tx_extra_token_descriptor_operati
       if (!op.field_is_set(token_field_amount) || op.amount == 0)
       {
         reason = "token mint/burn operation requires non-zero amount";
+        return false;
+      }
+      if (!carries_only(token_field_token_id | token_field_amount | token_field_amount_commitment))
+      {
+        reason = unused_field;
         return false;
       }
       break;
@@ -217,11 +249,34 @@ bool validate_token_descriptor_operation(const tx_extra_token_descriptor_operati
         reason = "update_token operation requires descriptor field";
         return false;
       }
+      if (!carries_only(token_field_descriptor | token_field_token_id))
+      {
+        reason = unused_field;
+        return false;
+      }
       break;
 
     default:
       reason = "unsupported token descriptor operation type";
       return false;
+  }
+
+  // Both fields are later fed into unscaled rct point arithmetic
+  // (verify_token_amount_commitment, verTokenProofs), so they must decode as
+  // valid curve points and, matching the torsion policy of the PT proofs,
+  // lie in the main subgroup. Honest values always do: token ids are
+  // hash-to-point outputs and commitments are combinations of main-subgroup
+  // generators.
+  if (op.field_is_set(token_field_token_id) && !rct::isInMainSubgroup(rct::tid2rct(op.token_id)))
+  {
+    reason = "token descriptor operation token_id is not a valid main-subgroup point";
+    return false;
+  }
+
+  if (op.field_is_set(token_field_amount_commitment) && !rct::isInMainSubgroup(rct::pk2rct(op.amount_commitment)))
+  {
+    reason = "token descriptor operation amount_commitment is not a valid main-subgroup point";
+    return false;
   }
 
   if (get_or_calculate_token_id(op) == crypto::null_tid)
@@ -266,8 +321,11 @@ bool apply_token_operation_to_state(
         return reject("token ticker must not be empty");
       if (d.full_name.empty())
         return reject("token full_name must not be empty");
-      if (d.owner == crypto::null_pkey)
-        return reject("token owner must not be null");
+      {
+        std::string owner_error;
+        if (!token_owner_key_ok(d.owner, owner_error))
+          return reject("token owner key rejected: " + owner_error);
+      }
       if (d.current_supply > d.total_max_supply)
         return reject("current_supply exceeds total_max_supply");
 
@@ -281,6 +339,7 @@ bool apply_token_operation_to_state(
       state.descriptor = d;
       state.current_supply = d.current_supply;
       state.total_max_supply = d.total_max_supply;
+      state.total_minted = d.current_supply; // the initial supply counts as issued
       return true;
     }
 
@@ -290,13 +349,21 @@ bool apply_token_operation_to_state(
         return reject("mint_token for unknown token");
       if (!op.field_is_set(token_field_amount))
         return reject("mint_token missing amount");
+      // The cap applies to cumulative issuance (total_minted), not to the
+      // circulating supply: burned tokens do not reopen mint headroom, so the
+      // owner can only ever mint total_max_supply - total_minted more.
+      if (state.total_minted > std::numeric_limits<uint64_t>::max() - op.amount)
+        return reject("mint_token supply overflow");
+      const uint64_t new_total_minted = state.total_minted + op.amount;
+      if (new_total_minted > state.total_max_supply)
+        return reject("mint_token exceeds max supply (burned tokens do not restore mint headroom)");
+      // current_supply <= total_minted always holds, so this cannot overflow;
+      // checked anyway so a corrupt row can never wrap the supply.
       if (state.current_supply > std::numeric_limits<uint64_t>::max() - op.amount)
         return reject("mint_token supply overflow");
-      const uint64_t new_supply = state.current_supply + op.amount;
-      if (new_supply > state.total_max_supply)
-        return reject("mint_token exceeds max supply");
-      state.current_supply = new_supply;
-      state.descriptor.current_supply = new_supply;
+      state.total_minted = new_total_minted;
+      state.current_supply += op.amount;
+      state.descriptor.current_supply = state.current_supply;
       return true;
     }
 
@@ -308,6 +375,7 @@ bool apply_token_operation_to_state(
         return reject("burn_token missing amount");
       if (state.current_supply < op.amount)
         return reject("burn_token exceeds current supply");
+      // total_minted is deliberately left untouched: a burn is permanent.
       state.current_supply -= op.amount;
       state.descriptor.current_supply = state.current_supply;
       return true;
@@ -321,13 +389,20 @@ bool apply_token_operation_to_state(
         return reject("update_token missing descriptor");
 
       const auto& d = op.descriptor;
-      if (d.owner == crypto::null_pkey)
-        return reject("updated token owner must not be null");
+      {
+        std::string owner_error;
+        if (!token_owner_key_ok(d.owner, owner_error))
+          return reject("updated token owner key rejected: " + owner_error);
+      }
 
       if (d.total_max_supply != state.total_max_supply)
         return reject("update_token cannot modify total_max_supply");
-      if (d.current_supply != state.current_supply)
-        return reject("update_token cannot modify current_supply");
+      // The descriptor's current_supply is deliberately IGNORED here, not
+      // compared: supply moves under the owner's feet -- any holder's
+      // burn landing after the update was built would otherwise invalidate
+      // the pending update, letting a dust burn censor the owner's updates
+      // indefinitely. The update cannot change supply either way: the chain
+      // value is preserved when the descriptor is applied below.
       if (d.ticker != state.descriptor.ticker)
         return reject("update_token cannot modify ticker");
       if (d.full_name != state.descriptor.full_name)
@@ -344,6 +419,9 @@ bool apply_token_operation_to_state(
       }
 
       state.descriptor = d;
+      // Supply is chain-owned: only register/mint/burn move it, never the
+      // owner-supplied descriptor copy in an update.
+      state.descriptor.current_supply = state.current_supply;
       return true;
     }
 
@@ -468,6 +546,38 @@ bool rewind_tokens_for_height(BlockchainDB& db, uint64_t height, std::string* re
   return true;
 }
 
+bool pop_block_and_rewind_tokens(BlockchainDB& db, block& blk, std::vector<transaction>& txs, std::string* reason)
+{
+  if (db.height() == 0)
+  {
+    set_reason(reason, "cannot pop a block from an empty blockchain");
+    return false;
+  }
+  const uint64_t height = db.height() - 1;
+  db.pop_block(blk, txs);
+  return rewind_tokens_for_height(db, height, reason);
+}
+
+bool check_block_token_op_exclusivity(const transaction& tx, std::unordered_set<crypto::token_id>& seen, std::string& reason)
+{
+  if (tx.type != txtype::register_privacy_token && tx.type != txtype::mint_token &&
+      tx.type != txtype::update_token)
+    return true;
+
+  size_t op_index = 0;
+  tx_extra_token_descriptor_operation op{};
+  while (get_token_descriptor_operation_from_tx_extra(tx.extra, op, op_index++))
+  {
+    const crypto::token_id token_id = get_or_calculate_token_id(op);
+    if (!seen.insert(token_id).second)
+    {
+      reason = "block contains more than one register/mint/update operation on the same token";
+      return false;
+    }
+  }
+  return true;
+}
+
 bool validate_token_transaction_fees(const transaction& tx, hf hf_version, network_type nettype, std::string& reason)
 {
   using operation = token_descriptor_operation_type;
@@ -517,16 +627,13 @@ bool validate_tx_token_operations_against_db(
     std::string& reason,
     hf hf_version)
 {
+  // Before the fork there is no token state and nothing here to enforce. A
+  // token-field in tx.extra must not be a reason to reject: releases from
+  // before the fork accept such a tx, so rejecting it would split the chain.
+  // Token tx types, inputs, outputs and proofs are rejected before the fork
+  // by tx_has_privacy_token_content in check_tx_semantic / check_tx_inputs.
   if (hf_version < feature::PRIVACY_TOKENS)
-  {
-    tx_extra_token_descriptor_operation pre_fork_op{};
-    if (get_token_descriptor_operation_from_tx_extra(tx.extra, pre_fork_op, 0))
-    {
-      reason = "token descriptor operations are not allowed before the privacy-token hard fork";
-      return false;
-    }
     return true;
-  }
 
   size_t op_index = 0;
   tx_extra_token_descriptor_operation op{};
@@ -593,9 +700,10 @@ bool validate_tx_token_operations_against_db(
       return false;
     }
 
-    // ── Mandatory fan-out: deploy and mint must create >= MIN_TOKEN_MINT_OUTPUTS
-    // tx_out_zyphora outputs so that ring members exist from the first block.
-    // The wallet auto-generates self-sends to reach this minimum.
+    // ── Mandatory fan-out: a register with non-zero supply must create
+    // >= MIN_TOKEN_MINT_OUTPUTS tx_out_zyphora outputs so that enough decoys
+    // exist for later transactions in the token. Register only by design: a
+    // mint needs a single token output. The wallet auto-generates self-sends.
     if (hf_version >= feature::PRIVACY_TOKENS)
     {
       const bool is_deploy_with_supply =
@@ -646,13 +754,27 @@ bool validate_tx_token_operations_against_db(
         return false;
     }
 
-      // ── Ownership verification for emission ──────────────────────────────────
-    if (op.operation_type == token_descriptor_operation_type::mint_token || op.operation_type == token_descriptor_operation_type::update_token)
+      // ── Ownership verification (register + mint + update) ────────────────────
+    // mint/update must be signed by the token's registered owner. A register
+    // must be signed by its DECLARED owner: the registration is public in the
+    // mempool and every other proof on it can be rebuilt from tx-local secrets,
+    // so without this a watcher could re-issue it verbatim (same descriptor,
+    // same derived token_id) with the initial-supply outputs redirected to
+    // themselves and win the mining race. The signature is over the tx prefix
+    // hash, which covers vout, binding the supply destinations to the owner.
+    if (op.operation_type == token_descriptor_operation_type::register_token ||
+        op.operation_type == token_descriptor_operation_type::mint_token ||
+        op.operation_type == token_descriptor_operation_type::update_token)
     {
-      if (!it->second.exists)
+      crypto::public_key expected_owner = op.descriptor.owner;
+      if (op.operation_type != token_descriptor_operation_type::register_token)
       {
-        reason = "mint_token/update_token attempted for unknown token";
-        return false;
+        if (!it->second.exists)
+        {
+          reason = "mint_token/update_token attempted for unknown token";
+          return false;
+        }
+        expected_owner = it->second.descriptor.owner;
       }
 
       bool ownership_verified = false;
@@ -662,7 +784,7 @@ bool validate_tx_token_operations_against_db(
         {
           crypto::hash prefix_hash;
           get_transaction_prefix_hash(tx, prefix_hash);
-          if (crypto::verify_schnorr_sig(rct::hash2rct(prefix_hash), rct::pk2rct(it->second.descriptor.owner), p->sig))
+          if (crypto::verify_schnorr_sig(rct::hash2rct(prefix_hash), rct::pk2rct(expected_owner), p->sig))
           {
             ownership_verified = true;
             break;
@@ -672,7 +794,7 @@ bool validate_tx_token_operations_against_db(
 
       if (!ownership_verified)
       {
-        reason = "missing or invalid token ownership proof for emission/update";
+        reason = "missing or invalid token ownership proof for registration/emission/update";
         return false;
       }
     }

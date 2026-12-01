@@ -281,6 +281,14 @@ KV_SERIALIZE_MAP_CODE_END()
 KV_SERIALIZE_MAP_CODE_BEGIN(DESCRIBE_TRANSFER::recipient)
   KV_SERIALIZE(address)
   KV_SERIALIZE(amount)
+  KV_SERIALIZE(token_id)
+KV_SERIALIZE_MAP_CODE_END()
+
+
+KV_SERIALIZE_MAP_CODE_BEGIN(DESCRIBE_TRANSFER::token_amount)
+  KV_SERIALIZE(token_id)
+  KV_SERIALIZE(amount_in)
+  KV_SERIALIZE(amount_out)
 KV_SERIALIZE_MAP_CODE_END()
 
 
@@ -296,6 +304,7 @@ KV_SERIALIZE_MAP_CODE_BEGIN(DESCRIBE_TRANSFER::transfer_description)
   KV_SERIALIZE(fee)
   KV_SERIALIZE(dummy_outputs)
   KV_SERIALIZE(extra)
+  KV_SERIALIZE(token_amounts)
 KV_SERIALIZE_MAP_CODE_END()
 
 
@@ -441,6 +450,7 @@ KV_SERIALIZE_MAP_CODE_BEGIN(payment_details)
   KV_SERIALIZE(payment_id)
   KV_SERIALIZE(tx_hash)
   KV_SERIALIZE(amount)
+  KV_SERIALIZE(token_id)
   KV_SERIALIZE(block_height)
   KV_SERIALIZE(unlock_time)
   KV_SERIALIZE(locked)
@@ -451,6 +461,7 @@ KV_SERIALIZE_MAP_CODE_END()
 
 KV_SERIALIZE_MAP_CODE_BEGIN(GET_PAYMENTS::request)
   KV_SERIALIZE(payment_id)
+  KV_SERIALIZE_OPT(include_tokens, false)
 KV_SERIALIZE_MAP_CODE_END()
 
 
@@ -462,6 +473,7 @@ KV_SERIALIZE_MAP_CODE_END()
 KV_SERIALIZE_MAP_CODE_BEGIN(GET_BULK_PAYMENTS::request)
   KV_SERIALIZE(payment_ids)
   KV_SERIALIZE(min_block_height)
+  KV_SERIALIZE_OPT(include_tokens, false)
 KV_SERIALIZE_MAP_CODE_END()
 
 
@@ -472,6 +484,7 @@ KV_SERIALIZE_MAP_CODE_END()
 
 KV_SERIALIZE_MAP_CODE_BEGIN(transfer_details)
   KV_SERIALIZE(amount)
+  KV_SERIALIZE(token_id)
   KV_SERIALIZE(spent)
   KV_SERIALIZE(global_index)
   KV_SERIALIZE(tx_hash)
@@ -488,6 +501,7 @@ KV_SERIALIZE_MAP_CODE_BEGIN(INCOMING_TRANSFERS::request)
   KV_SERIALIZE(transfer_type)
   KV_SERIALIZE(account_index)
   KV_SERIALIZE(subaddr_indices)
+  KV_SERIALIZE_OPT(include_tokens, false)
 KV_SERIALIZE_MAP_CODE_END()
 
 
@@ -685,6 +699,7 @@ KV_SERIALIZE_MAP_CODE_BEGIN(GET_TRANSFERS::request)
   KV_SERIALIZE(account_index);
   KV_SERIALIZE(subaddr_indices);
   KV_SERIALIZE_OPT(all_accounts, false);
+  KV_SERIALIZE_OPT(include_tokens, false);
 KV_SERIALIZE_MAP_CODE_END()
 
 

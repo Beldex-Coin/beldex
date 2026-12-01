@@ -88,6 +88,27 @@ namespace rct {
     typedef std::vector<key> keyV; //vector of keys
     typedef std::vector<keyV> keyM; //matrix of keys (indexed by column first)
 
+    // A key holding secret material (nonce, mask, blinding scalar): wiped when
+    // it goes out of scope, on every exit path, so it does not linger in freed
+    // memory. Converts to and from `key`, so it can be passed wherever a
+    // `const key&` is expected. Fill it in place (e.g. skGen(k)) rather than
+    // from a returned temporary, which would leave an unwiped copy behind.
+    struct scrubbed_key : key {
+        scrubbed_key() = default;
+        scrubbed_key(const key& k) : key(k) {}
+        scrubbed_key(const scrubbed_key&) = default;
+        scrubbed_key& operator=(const scrubbed_key&) = default;
+        scrubbed_key& operator=(const key& k) { key::operator=(k); return *this; }
+        ~scrubbed_key() { memwipe(bytes, sizeof(bytes)); }
+    };
+
+    // A vector of secret keys, wiped on destruction. Size or reserve it once up
+    // front: growing it reallocates and leaves the old buffer unwiped.
+    struct scrubbed_keyV : keyV {
+        using keyV::keyV;
+        ~scrubbed_keyV() { if (!empty()) memwipe(data(), size() * sizeof(key)); }
+    };
+
     //containers For CT operations
     //if it's  representing a private ctkey then "dest" contains the secret key of the address
     // while "mask" contains a where C = aG + bH is CT pedersen commitment and b is the amount
@@ -723,12 +744,22 @@ namespace rct {
     struct zy_balance_proof
     {
       key P{};
-      // Proves P = secret_x*X (the mask/G-component is forced to exactly
-      // zero by construction -- see cryptonote_tx_utils.cpp's balancing-mask
-      // fixup), AND binds P to tx_pub_key = tx_key.sec*G under one shared
-      // challenge.
-      crypto::double_schnorr_sig_s dss;
-      BEGIN_SERIALIZE_OBJECT() FIELD(P) FIELD(dss) END_SERIALIZE()
+      // Proves P = mask_delta*G + secret_x*X, a two-generator representation
+      // proof over (G, X). Since token-id points are hash-to-point (unknown
+      // discrete log w.r.t. G and X), P lying in span(G, X) shows the
+      // commitment residual carries no token-id component, i.e. no token
+      // value was created or destroyed. mask_delta = sum(pseudo-out masks) -
+      // sum(zy output masks) (- the burn commitment's mask for burn_token)
+      // is a fresh random secret only the sender knows: deliberately NOT
+      // forced to zero, because a deterministic pseudo-out mask would let a
+      // recipient who owns every token output strip the known G-component
+      // from the (public) pseudo-out amount commitment and match the
+      // remaining amount*T_real against the ring members' blinded token ids,
+      // unmasking the real spend. Binding to this exact tx comes from the
+      // challenge message (get_hf21_token_proof_message hashes the finalized
+      // tx, including its prefix hash and therefore the tx pubkey).
+      crypto::linear_composition_proof_s lcp;
+      BEGIN_SERIALIZE_OBJECT() FIELD(P) FIELD(lcp) END_SERIALIZE()
     };
 
     struct token_operation_proof
@@ -746,7 +777,9 @@ namespace rct {
 
       BEGIN_SERIALIZE_OBJECT()
         FIELD(flags)
-        if (has_composition_proof()) FIELD(composition_proof)
+        if (flags != 1)
+          throw std::runtime_error("Bad token_operation_proof serialization (invalid flags)");
+        FIELD(composition_proof)
       END_SERIALIZE()
     };
 

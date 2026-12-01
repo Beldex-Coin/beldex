@@ -42,6 +42,7 @@
 #include "common/password.h"
 #include "common/string_util.h"
 #include "cryptonote_basic/tx_extra.h"
+#include "cryptonote_basic/token_descriptor_operation_utils.h"
 #include "cryptonote_core/beldex_name_system.h"
 #include "common/rules.h"
 #include "cryptonote_config.h"
@@ -1513,6 +1514,14 @@ std::optional<cryptonote::subaddress_index> wallet2::get_subaddress_index(const 
   return index->second;
 }
 //----------------------------------------------------------------------------------------------------
+std::optional<wallet2::token_cache_entry> wallet2::get_validated_token_info(const crypto::token_id& token_id) const
+{
+  auto it = m_token_descriptors.find(token_id);
+  if (it == m_token_descriptors.end())
+    return std::nullopt;
+  return it->second;
+}
+//----------------------------------------------------------------------------------------------------
 crypto::public_key wallet2::get_subaddress_spend_public_key(const cryptonote::subaddress_index& index) const
 {
   hw::device &hwdev = m_account.get_device();
@@ -2004,6 +2013,33 @@ void wallet2::process_new_transaction(const crypto::hash &txid, const cryptonote
     return;
 
   PERF_TIMER(process_new_transaction);
+
+  // When we scan a token registration, record its chain-validated
+  // descriptor (decimal point, ticker) keyed by the token_id we recompute from
+  // the descriptor itself. token_id commits the whole descriptor, so a value
+  // stored this way is trustworthy without asking the (possibly lying) daemon.
+  if (tx.type == cryptonote::txtype::register_privacy_token)
+  {
+    std::vector<cryptonote::tx_extra_field> extra_fields;
+    if (cryptonote::parse_tx_extra(tx.extra, extra_fields))
+    {
+      for (const auto& field : extra_fields)
+      {
+        const auto* tdo = std::get_if<cryptonote::tx_extra_token_descriptor_operation>(&field);
+        if (!tdo || !tdo->field_is_set(cryptonote::token_field_descriptor))
+          continue;
+        const crypto::token_id token_id = cryptonote::get_or_calculate_token_id(*tdo);
+        if (token_id == crypto::null_tid)
+          continue;
+        token_cache_entry entry{};
+        entry.decimal_point = tdo->descriptor.decimal_point;
+        entry.ticker        = tdo->descriptor.ticker;
+        m_token_descriptors[token_id] = std::move(entry);
+        break; // exactly one registration op per token tx
+      }
+    }
+  }
+
   // In this function, tx (probably) only contains the base information
   // (that is, the prunable stuff may or may not be included)
   if (!miner_tx && !pool)
@@ -2324,6 +2360,39 @@ void wallet2::process_new_transaction(const crypto::hash &txid, const cryptonote
                                   error::wallet_internal_error,
                                   "Sanity check failed: An output replacing a unmined flash output must not be from the pool.");
 
+        // HF21: the sender fully controls the one-time output key, and
+        // consensus does not reject duplicates, so the same key can appear
+        // once as a native BDX output and again as a token output. Amounts
+        // of different assets are incomparable, and the keep/replace logic
+        // below overwrites m_amount/m_mask without touching m_token_id --
+        // which would turn token units into phantom BDX (or the reverse).
+        // Both outputs share one key image, so at most one of them is
+        // spendable anyway: keep the record we already have and ignore the
+        // cross-asset newcomer.
+        if (transfer.m_token_id != tx_scan_info[o].token_id)
+        {
+          LOG_ERROR("Public key " << tools::type_to_hex(kit->first)
+              << " reused across assets: existing "
+              << (transfer.m_token_id != crypto::null_tid ? "token" : "BDX") << " output in tx " << transfer.m_txid
+              << ", incoming " << (tx_scan_info[o].token_id != crypto::null_tid ? "token" : "BDX")
+              << " output in tx " << txid << " ignored");
+
+          auto iter = std::find_if(
+              tx_money_got_in_outs.begin(),
+              tx_money_got_in_outs.end(),
+              [&tx_scan_info,&o](const tx_money_got_in_out& value)
+              {
+                return value.index == tx_scan_info[o].received->index &&
+                  value.amount == tx_scan_info[o].amount &&
+                  value.unlock_time == tx_scan_info[o].unlock_time &&
+                  value.token_id == tx_scan_info[o].token_id;
+              }
+            );
+          THROW_WALLET_EXCEPTION_IF(iter == tx_money_got_in_outs.end(), error::wallet_internal_error, "Could not find the output we just added, this should never happen");
+          tx_money_got_in_outs.erase(iter);
+          continue;
+        }
+
         if (transfer.m_spent || transfer.amount() >= tx_scan_info[o].amount)
         {
           if (transfer.amount() > tx_scan_info[o].amount)
@@ -2357,7 +2426,8 @@ void wallet2::process_new_transaction(const crypto::hash &txid, const cryptonote
               {
                 return value.index == tx_scan_info[o].received->index &&
                   value.amount == tx_scan_info[o].amount &&
-                  value.unlock_time == tx_scan_info[o].unlock_time;
+                  value.unlock_time == tx_scan_info[o].unlock_time &&
+                  value.token_id == tx_scan_info[o].token_id; // match the asset too, or a duplicate native output can remove a token entry
               }
             );
           THROW_WALLET_EXCEPTION_IF(iter == tx_money_got_in_outs.end(), error::wallet_internal_error, "Could not find the output we just added, this should never happen");
@@ -2377,7 +2447,8 @@ void wallet2::process_new_transaction(const crypto::hash &txid, const cryptonote
               {
                 return value.index == tx_scan_info[o].received->index &&
                   value.amount == tx_scan_info[o].amount &&
-                  value.unlock_time == tx_scan_info[o].unlock_time;
+                  value.unlock_time == tx_scan_info[o].unlock_time &&
+                  value.token_id == tx_scan_info[o].token_id; // match the asset too, or a duplicate native output can remove a token entry
               }
             );
 
@@ -2405,6 +2476,7 @@ void wallet2::process_new_transaction(const crypto::hash &txid, const cryptonote
             smaller_output.unlock_time = unlock_time_it->second;
             smaller_output.amount = transfer.amount();
             smaller_output.index  = transfer.m_subaddr_index;
+            smaller_output.token_id = transfer.m_token_id; // keep the asset so the match below cannot hit a different-asset entry
 
             auto iter = std::find_if(
                 tx_money_got_in_outs.begin(),
@@ -2413,7 +2485,8 @@ void wallet2::process_new_transaction(const crypto::hash &txid, const cryptonote
                 {
                   return value.index == smaller_output.index &&
                     value.amount == smaller_output.amount &&
-                    value.unlock_time == smaller_output.unlock_time;
+                    value.unlock_time == smaller_output.unlock_time &&
+                    value.token_id == smaller_output.token_id; // match the asset too
                 }
               );
 
@@ -2431,7 +2504,8 @@ void wallet2::process_new_transaction(const crypto::hash &txid, const cryptonote
               {
                 return value.index == tx_scan_info[o].received->index &&
                   value.amount == tx_scan_info[o].amount &&
-                  value.unlock_time == tx_scan_info[o].unlock_time;
+                  value.unlock_time == tx_scan_info[o].unlock_time &&
+                  value.token_id == tx_scan_info[o].token_id; // match the asset too, or a duplicate native output can remove a token entry
               }
             );
           THROW_WALLET_EXCEPTION_IF(transfer.amount() > iter->amount, error::wallet_internal_error, "Unexpected values of new and old outputs, new output is meant to be larger");
@@ -2452,6 +2526,11 @@ void wallet2::process_new_transaction(const crypto::hash &txid, const cryptonote
             transfer.m_tx = (const cryptonote::transaction_prefix&)tx;
             transfer.m_txid = txid;
             transfer.m_amount = amount;
+            // Same asset (the cross-asset case was rejected above), but the
+            // token-id blinding scalar is per-output, so it must follow the
+            // replacing output along with the amount and mask.
+            transfer.m_token_id   = tx_scan_info[o].token_id;
+            transfer.m_token_mask = tx_scan_info[o].token_mask;
             transfer.m_pk_index = pk_index - 1;
             transfer.m_subaddr_index = tx_scan_info[o].received->index;
             if (should_expand(tx_scan_info[o].received->index))
@@ -3417,18 +3496,23 @@ std::vector<wallet2::get_pool_state_tx> wallet2::get_pool_state(bool refreshed)
         // the inputs aren't spent anymore, since the tx failed
         for (size_t vini = 0; vini < pit->second.m_tx.vin.size(); ++vini)
         {
-          if (std::holds_alternative<txin_to_key>(pit->second.m_tx.vin[vini]))
+          // token inputs (txin_zy_input) must be released like native
+          // ones, or a dropped token tx leaves them "spent" until a rescan.
+          crypto::key_image k_image;
+          if (const auto* in_native = std::get_if<txin_to_key>(&pit->second.m_tx.vin[vini]))
+            k_image = in_native->k_image;
+          else if (const auto* in_token = std::get_if<txin_zy_input>(&pit->second.m_tx.vin[vini]))
+            k_image = in_token->k_image;
+          else
+            continue;
+          for (size_t i = 0; i < m_transfers.size(); ++i)
           {
-            txin_to_key &tx_in_to_key = var::get<txin_to_key>(pit->second.m_tx.vin[vini]);
-            for (size_t i = 0; i < m_transfers.size(); ++i)
+            const transfer_details &td = m_transfers[i];
+            if (td.m_key_image == k_image)
             {
-              const transfer_details &td = m_transfers[i];
-              if (td.m_key_image == tx_in_to_key.k_image)
-              {
-                 LOG_PRINT_L1("Resetting spent status for output " << vini << ": " << td.m_key_image);
-                 set_unspent(i);
-                 break;
-              }
+               LOG_PRINT_L1("Resetting spent status for output " << vini << ": " << td.m_key_image);
+               set_unspent(i);
+               break;
             }
           }
         }
@@ -6860,6 +6944,9 @@ wallet2::token_balances(uint32_t subaddr_index_major, bool strict) const
   for (const auto& td : m_transfers)
   {
     if (td.m_spent)    continue;
+    // Frozen outputs are never selected for spending, so they must not be
+    // reported as balance (matches balance() and token_balances_per_subaddress()).
+    if (td.m_frozen)   continue;
     if (!td.is_zyphora()) continue;
     if (td.m_token_id == crypto::null_tid) continue;
     if (td.m_subaddr_index.major != subaddr_index_major) continue;
@@ -8268,19 +8355,55 @@ bool wallet2::sign_tx(unsigned_tx_set &exported_txs, std::vector<wallet2::pendin
       }
     }
 
+    // independently verify, with THIS wallet's own keys, that the outputs
+    // which actually return to us are exactly the ones the preparing (possibly
+    // compromised) wallet claims are ours -- matched by IDENTITY, not by count.
+    // is_out_to_acc_precomp re-derives each output's one-time key and, when it
+    // is ours, reports which subaddress it pays. We require the multiset of
+    // (account, subaddress, is_token, token_id) that cryptographically come back
+    // to us to equal the multiset the construction data marks as ours, then
+    // refuse to sign on any mismatch.
+    //   - Matching by identity (not count) stops an output falsely claimed as
+    //     change from being balanced by an unrelated owned output (self-payment).
+    //   - is_token distinguishes native (txout_to_key) from token (tx_out_zyphora)
+    //     outputs, rejecting a native-vs-token swap at the same subaddress.
+    //   - token_id is the exact asset, un-blinded from the token output with the
+    //     same derivation that proved ownership, rejecting a token-A-claimed /
+    //     token-B-built swap. An undecodable token output keeps a null token_id
+    //     but still carries is_token=true, so it cannot pose as native change.
+    const wallet::tx_construction_data &sd_n = exported_txs.txes[n];
+    const auto tid_key = [](const crypto::token_id &t) { return std::string(t.data, sizeof(t.data)); };
+    std::vector<std::tuple<uint32_t, uint32_t, bool, std::string>> claimed_owned, actual_owned;
+    for (const auto &d : sd_n.splitted_dsts)
+      if (auto idx = get_subaddress_index(d.addr))
+        claimed_owned.emplace_back(idx->major, idx->minor, d.token_id != crypto::null_tid, tid_key(d.token_id));
+
     for (size_t i = 0; i < tx.vout.size(); ++i)
     {
-      if (!std::holds_alternative<cryptonote::txout_to_key>(tx.vout[i].target) &&
-          !std::holds_alternative<cryptonote::tx_out_zyphora>(tx.vout[i].target))
+      const bool is_token_out = std::holds_alternative<cryptonote::tx_out_zyphora>(tx.vout[i].target);
+      if (!std::holds_alternative<cryptonote::txout_to_key>(tx.vout[i].target) && !is_token_out)
         continue;
       crypto::public_key out_key;
-      if (std::holds_alternative<cryptonote::txout_to_key>(tx.vout[i].target))
-        out_key = var::get<cryptonote::txout_to_key>(tx.vout[i].target).key;
-      else
+      if (is_token_out)
         out_key = var::get<cryptonote::tx_out_zyphora>(tx.vout[i].target).stealth_address;
+      else
+        out_key = var::get<cryptonote::txout_to_key>(tx.vout[i].target).key;
       // if this output is back to this wallet, we can calculate its key image already
-      if (!is_out_to_acc_precomp(m_subaddresses, out_key, derivation, additional_derivations, i, hwdev))
+      auto recv_info = is_out_to_acc_precomp(m_subaddresses, out_key, derivation, additional_derivations, i, hwdev);
+      if (!recv_info)
         continue;
+      // Recover the ASSET this owned output actually carries: native -> null_tid,
+      // token -> un-blind with the ownership derivation. An undecodable token
+      // output keeps null_tid and so cannot match a real claimed token.
+      crypto::token_id out_tid = crypto::null_tid;
+      if (is_token_out)
+      {
+        const auto &zout = var::get<cryptonote::tx_out_zyphora>(tx.vout[i].target);
+        uint64_t dec_amount = 0; rct::key dec_amount_mask{}, dec_token_mask{};
+        if (!decode_zyphora_output(keys, zout, recv_info->derivation, i, dec_amount, out_tid, dec_amount_mask, dec_token_mask))
+          out_tid = crypto::null_tid;
+      }
+      actual_owned.emplace_back(recv_info->index.major, recv_info->index.minor, is_token_out, tid_key(out_tid));
       crypto::key_image ki;
       cryptonote::keypair in_ephemeral;
       if (generate_key_image_helper(keys, m_subaddresses, out_key, tx_pub_key, additional_tx_pub_keys, i, in_ephemeral, ki, hwdev))
@@ -8288,6 +8411,13 @@ bool wallet2::sign_tx(unsigned_tx_set &exported_txs, std::vector<wallet2::pendin
       else
         MERROR("Failed to calculate key image");
     }
+
+    std::sort(claimed_owned.begin(), claimed_owned.end());
+    std::sort(actual_owned.begin(), actual_owned.end());
+    THROW_WALLET_EXCEPTION_IF(claimed_owned != actual_owned, error::wallet_internal_error,
+        "Refusing to sign: the outputs that actually return to this wallet (verified with our own key derivation) "
+        "do not match the outputs the preparing wallet claims are ours. A payment to a third party may be disguised "
+        "as your change.");
   }
 
   // add key images
@@ -10457,6 +10587,16 @@ void wallet2::get_outs(std::vector<std::vector<tools::wallet2::get_outs_entry>> 
       {
         // Sanity-check each bucket independently. The per-bucket distributions are filtered, so
         // their counts cannot be compared directly against global amount-0 output indices.
+        // The decoy picker translates bucket ranks through these lists; every
+        // downstream use (ring bound, direct enumeration, back() checks and
+        // the distinct-pick loop exit) assumes they are strictly increasing,
+        // so a daemon sending unsorted or duplicated indices must be rejected
+        // here rather than skew rings or stall picking later.
+        const auto strictly_increasing = [](const std::vector<uint64_t>& v) {
+          return std::adjacent_find(v.begin(), v.end(),
+              [](uint64_t a, uint64_t b) { return a >= b; }) == v.end();
+        };
+
         if (needs_native_rct_distribution)
         {
           THROW_WALLET_EXCEPTION_IF(native_offsets.size() <= DEFAULT_TX_SPENDABLE_AGE_V17,
@@ -10465,6 +10605,8 @@ void wallet2::get_outs(std::vector<std::vector<tools::wallet2::get_outs_entry>> 
               error::get_output_distribution, "Daemon did not provide native output indices");
           THROW_WALLET_EXCEPTION_IF(native_output_indices.back() < max_native_rct_index,
               error::get_output_distribution, "Daemon reports suspicious native rct output indices");
+          THROW_WALLET_EXCEPTION_IF(!strictly_increasing(native_output_indices),
+              error::get_output_distribution, "Daemon native output indices are not strictly increasing");
         }
 
         if (needs_token_rct_distribution)
@@ -10475,6 +10617,8 @@ void wallet2::get_outs(std::vector<std::vector<tools::wallet2::get_outs_entry>> 
               error::get_output_distribution, "Daemon did not provide token output indices");
           THROW_WALLET_EXCEPTION_IF(token_output_indices.back() < max_token_rct_index,
               error::get_output_distribution, "Daemon reports suspicious token rct output indices");
+          THROW_WALLET_EXCEPTION_IF(!strictly_increasing(token_output_indices),
+              error::get_output_distribution, "Daemon token output indices are not strictly increasing");
         }
       }
     }
@@ -10495,11 +10639,6 @@ void wallet2::get_outs(std::vector<std::vector<tools::wallet2::get_outs_entry>> 
     nlohmann::json res;
     if (!amounts.empty())
     {
-      std::cout << "Requesting output histogram for amounts: ";
-      for (const auto& amount : amounts)
-        std::cout << print_money(amount) << " ";
-      std::cout << std::endl;
-
       std::sort(amounts.begin(), amounts.end());
       auto end = std::unique(amounts.begin(), amounts.end());
       amounts.resize(std::distance(amounts.begin(), end));
@@ -10662,6 +10801,14 @@ void wallet2::get_outs(std::vector<std::vector<tools::wallet2::get_outs_entry>> 
         auto *picker = spending_token ? gamma_token_picker.get() : gamma_native_picker.get();
         THROW_WALLET_EXCEPTION_IF(!picker, error::wallet_internal_error, "No gamma picker for spend type");
         num_outs = picker->get_num_rct_outs();
+        // num_outs comes from the offsets array but every rank in [0, num_outs)
+        // is read out of the indices array: a daemon sending fewer indices than
+        // the distribution claims would turn those reads out-of-range and leave
+        // the picking loop with no exit, so the two lists must agree here.
+        const auto& spend_indices = spending_token ? token_output_indices : native_output_indices;
+        THROW_WALLET_EXCEPTION_IF(spend_indices.size() < num_outs, error::get_output_distribution,
+            std::string("Daemon sent ") + (spending_token ? "token" : "native") +
+            " output indices inconsistent with its output distribution");
         LOG_PRINT_L1("" << num_outs << " unlocked " << (spending_token ? "token" : "native") << " rct outputs");
         THROW_WALLET_EXCEPTION_IF(num_outs == 0, error::wallet_internal_error,
             "histogram reports no unlocked rct outputs, not even ours");
@@ -10803,8 +10950,18 @@ void wallet2::get_outs(std::vector<std::vector<tools::wallet2::get_outs_entry>> 
             auto *picker  = spending_token ? gamma_token_picker.get()  : gamma_native_picker.get();
             const auto &indices = spending_token ? token_output_indices : native_output_indices;
             THROW_WALLET_EXCEPTION_IF(!picker, error::wallet_internal_error, "No gamma picker for spend type");
+            // pick() legitimately returns uint64_t::max() now and then (gamma
+            // tail, empty blocks), so retries are expected -- but they must be
+            // bounded, or a daemon-supplied distribution whose mass lies
+            // outside the translatable range spins this loop forever.
             uint64_t rank;
-            do rank = picker->pick(); while (rank >= indices.size());
+            size_t pick_attempts = 0;
+            do
+            {
+              THROW_WALLET_EXCEPTION_IF(++pick_attempts > 10000, error::get_output_distribution,
+                  "Failed to pick a decoy from the daemon's output distribution");
+              rank = picker->pick();
+            } while (rank >= indices.size());
 
             i = indices[rank];
             type = spending_token ? "token-gamma" : "native-gamma";
@@ -11437,6 +11594,19 @@ void wallet2::transfer_selected_rct(std::vector<cryptonote::tx_destination_entry
     LOG_PRINT_L2("Added dummy native output for burn_token to satisfy the HF17 two-output minimum");
   }
 
+  // A tx with privacy-token outputs may have at most
+  // TX_BULLETPROOF_PLUS_MAX_OUTPUTS outputs in total, native and token together
+  // (change included). Fail here, before any proof is generated, rather than
+  // build a tx the network rejects.
+  const auto too_many_token_tx_outputs = [](size_t outputs) {
+    return "Too many outputs for a privacy-token transaction: " + std::to_string(outputs) +
+        " including change, the maximum is " + std::to_string(cryptonote::TX_BULLETPROOF_PLUS_MAX_OUTPUTS) +
+        " (native and token together). Send to fewer recipients per transaction.";
+  };
+  const bool has_token_dsts = std::any_of(splitted_dsts.begin(), splitted_dsts.end(), [](const auto& d) { return d.is_zyphora(); });
+  THROW_WALLET_EXCEPTION_IF(has_token_dsts && splitted_dsts.size() > cryptonote::TX_BULLETPROOF_PLUS_MAX_OUTPUTS,
+      error::wallet_internal_error, too_many_token_tx_outputs(splitted_dsts.size()));
+
   crypto::secret_key tx_key;
   std::vector<crypto::secret_key> additional_tx_keys;
   rct::multisig_out msout;
@@ -11459,6 +11629,9 @@ void wallet2::transfer_selected_rct(std::vector<cryptonote::tx_destination_entry
 
   LOG_PRINT_L2("constructed tx, r="<<r);
   THROW_WALLET_EXCEPTION_IF(!r, error::tx_not_constructed, sources, dsts, unlock_time, m_nettype);
+  // Construction can add outputs of its own, so check the finished tx as well.
+  THROW_WALLET_EXCEPTION_IF(tx.has_zyphora_outputs() && tx.vout.size() > cryptonote::TX_BULLETPROOF_PLUS_MAX_OUTPUTS,
+      error::wallet_internal_error, too_many_token_tx_outputs(tx.vout.size()));
   THROW_WALLET_EXCEPTION_IF(upper_transaction_weight_limit <= get_transaction_weight(tx), error::tx_too_big, tx, upper_transaction_weight_limit);
 
   // work out the permutation done on sources
@@ -14721,6 +14894,29 @@ void wallet2::set_tx_key(const crypto::hash &txid, const crypto::secret_key &tx_
 }
 
 //----------------------------------------------------------------------------------------------------
+namespace {
+  // The parts of a ring-signed input that a spend proof signs over. Native BDX
+  // inputs (txin_to_key) and privacy-token inputs (txin_zy_input) are both
+  // covered: a proof that skipped token inputs would only show ownership of the
+  // BDX inputs paying the fee. Token outputs live in the amount=0 output bucket
+  // keyed by their stealth address, so their ring is fetched with amount 0.
+  struct spend_proof_input
+  {
+    uint64_t amount;
+    const std::vector<uint64_t>& key_offsets;
+    const crypto::key_image& k_image;
+  };
+
+  std::optional<spend_proof_input> get_spend_proof_input(const cryptonote::txin_v& in)
+  {
+    if (const auto* in_key = std::get_if<cryptonote::txin_to_key>(&in))
+      return spend_proof_input{in_key->amount, in_key->key_offsets, in_key->k_image};
+    if (const auto* in_zy = std::get_if<cryptonote::txin_zy_input>(&in))
+      return spend_proof_input{0, in_zy->key_offsets, in_zy->k_image};
+    return std::nullopt;
+  }
+}
+//----------------------------------------------------------------------------------------------------
 std::string wallet2::get_spend_proof(const crypto::hash &txid, std::string_view message)
 {
   THROW_WALLET_EXCEPTION_IF(m_watch_only, error::wallet_internal_error,
@@ -14747,8 +14943,8 @@ std::string wallet2::get_spend_proof(const crypto::hash &txid, std::string_view 
 
   for(size_t i = 0; i < tx.vin.size(); ++i)
   {
-    const txin_to_key* const in_key = std::get_if<txin_to_key>(std::addressof(tx.vin[i]));
-    if (in_key == nullptr)
+    const auto in_key = get_spend_proof_input(tx.vin[i]);
+    if (!in_key)
       continue;
 
     // check if the key image belongs to us
@@ -14847,8 +15043,8 @@ bool wallet2::check_spend_proof(const crypto::hash &txid, std::string_view messa
   size_t num_sigs = 0;
   for(size_t i = 0; i < tx.vin.size(); ++i)
   {
-    const txin_to_key* const in_key = std::get_if<txin_to_key>(std::addressof(tx.vin[i]));
-    if (in_key != nullptr)
+    const auto in_key = get_spend_proof_input(tx.vin[i]);
+    if (in_key)
       num_sigs += in_key->key_offsets.size();
   }
   std::vector<std::vector<crypto::signature>> signatures = { std::vector<crypto::signature>(1) };
@@ -14861,8 +15057,8 @@ bool wallet2::check_spend_proof(const crypto::hash &txid, std::string_view messa
   signatures.clear();
   for(size_t i = 0; i < tx.vin.size(); ++i)
   {
-    const txin_to_key* const in_key = std::get_if<txin_to_key>(std::addressof(tx.vin[i]));
-    if (in_key == nullptr)
+    const auto in_key = get_spend_proof_input(tx.vin[i]);
+    if (!in_key)
       continue;
     signatures.resize(signatures.size() + 1);
     signatures.back().resize(in_key->key_offsets.size());
@@ -14885,8 +15081,8 @@ bool wallet2::check_spend_proof(const crypto::hash &txid, std::string_view messa
   std::vector<std::vector<crypto::signature>>::const_iterator sig_iter = signatures.cbegin();
   for(size_t i = 0; i < tx.vin.size(); ++i)
   {
-    const txin_to_key* const in_key = std::get_if<txin_to_key>(std::addressof(tx.vin[i]));
-    if (in_key == nullptr)
+    const auto in_key = get_spend_proof_input(tx.vin[i]);
+    if (!in_key)
       continue;
 
     // get output pubkeys in the ring
@@ -15583,23 +15779,32 @@ bool wallet2::check_reserve_proof(const cryptonote::account_public_address &addr
       for (size_t k = 0; k < proof.index_in_tx; ++k)
         if (!std::holds_alternative<cryptonote::tx_out_zyphora>(tx.vout[k].target))
           ++rct_index;
+      THROW_WALLET_EXCEPTION_IF(rct_index >= tx.rct_signatures.ecdhInfo.size() || rct_index >= tx.rct_signatures.outPk.size(),
+        error::wallet_internal_error, "rct index is out of bound");
       rct::ecdhTuple ecdh_info = tx.rct_signatures.ecdhInfo[rct_index];
       rct::ecdhDecode(ecdh_info, rct::sk2rct(shared_secret), tools::equals_any(tx.rct_signatures.type, rct::RCTType::Bulletproof2, rct::RCTType::CLSAG, rct::RCTType::BulletproofPlus));
+      // The decrypted ecdh hint is written by the tx author, who is also the
+      // prover here; only recomputing the on-chain commitment authenticates it.
+      const rct::key C = tx.rct_signatures.outPk[rct_index].mask;
+      rct::key Ctmp;
+      THROW_WALLET_EXCEPTION_IF(sc_check(ecdh_info.mask.bytes) != 0, error::wallet_internal_error, "Bad ECDH input mask");
+      THROW_WALLET_EXCEPTION_IF(sc_check(ecdh_info.amount.bytes) != 0, error::wallet_internal_error, "Bad ECDH input amount");
+      rct::addKeys2(Ctmp, ecdh_info.mask, ecdh_info.amount, rct::H);
+      THROW_WALLET_EXCEPTION_IF(!rct::equalKeys(C, Ctmp), error::wallet_internal_error,
+        "Decoded amount does not match the output commitment; the reserve proof is misleading");
       amount = rct::h2d(ecdh_info.amount);
     }
     else if (std::holds_alternative<cryptonote::tx_out_zyphora>(tx.vout[proof.index_in_tx].target))
     {
       const auto& zout = std::get<cryptonote::tx_out_zyphora>(tx.vout[proof.index_in_tx].target);
-      rct::key r = cryptonote::zyphora_derivation_to_scalar(derivation, proof.index_in_tx, "token_blind");
-      rct::key rX = rct::scalarmultX(r);
-      rct::key token_id_rct;
-      rct::subKeys(token_id_rct, rct::tid2rct(zout.blinded_token_id), rX);
-      token_id = reinterpret_cast<const crypto::token_id&>(rct::rct2pk(token_id_rct));
-
-      rct::key enc_mask = cryptonote::zyphora_derivation_to_scalar(derivation, proof.index_in_tx, "enc_amount");
-      uint64_t enc_mask_64;
-      memcpy(&enc_mask_64, enc_mask.bytes, sizeof(uint64_t));
-      amount = zout.encrypted_amount ^ enc_mask_64;
+      // The encrypted amount is written by the tx author, who is also the
+      // prover here; decode_zyphora_output recomputes C = amount*T + mask*G
+      // against the on-chain commitment, the only step that authenticates it.
+      rct::key amount_mask{}, token_blinding_mask{};
+      THROW_WALLET_EXCEPTION_IF(!cryptonote::decode_zyphora_output(m_account.get_keys(), zout, derivation,
+          proof.index_in_tx, amount, token_id, amount_mask, token_blinding_mask),
+        error::wallet_internal_error,
+        "Decoded token amount does not match the output commitment; the reserve proof is misleading");
     }
     
     if (token_id == crypto::null_tid)

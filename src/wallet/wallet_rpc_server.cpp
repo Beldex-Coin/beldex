@@ -1510,9 +1510,18 @@ namespace tools
           }
         }
 
+        // Privacy token amounts are denominated in their own units and must
+        // never be added to the native BDX totals (or to each other): they are
+        // tallied per token id instead. Keyed by token id hex, then address.
+        std::map<std::string, std::pair<uint64_t, uint64_t>> token_totals; // token id -> (in, out)
+        std::map<std::pair<std::string, std::string>, uint64_t> token_dests; // (token id, address) -> amount
+
         for (size_t s = 0; s < cd.sources.size(); ++s)
         {
-          desc.amount_in += cd.sources[s].amount;
+          if (cd.sources[s].is_zyphora())
+            token_totals[tools::type_to_hex(cd.sources[s].token_id)].first += cd.sources[s].amount;
+          else
+            desc.amount_in += cd.sources[s].amount;
           size_t ring_size = cd.sources[s].outputs.size();
           if (ring_size < desc.ring_size)
             desc.ring_size = ring_size;
@@ -1523,6 +1532,13 @@ namespace tools
           std::string address = cryptonote::get_account_address_as_str(m_wallet->nettype(), entry.is_subaddress, entry.addr);
           if (has_encrypted_payment_id && !entry.is_subaddress && address != entry.original)
             address = cryptonote::get_account_integrated_address_as_str(m_wallet->nettype(), entry.addr, payment_id8);
+          if (entry.is_zyphora())
+          {
+            const std::string token_id = tools::type_to_hex(entry.token_id);
+            token_totals[token_id].second += entry.amount;
+            token_dests[{token_id, address}] += entry.amount;
+            continue;
+          }
           auto i = dests.find(entry.addr);
           if (i == dests.end())
             dests.insert(std::make_pair(entry.addr, std::make_pair(address, entry.amount)));
@@ -1562,6 +1578,11 @@ namespace tools
             ++desc.dummy_outputs;
           ++i;
         }
+        for (const auto& [key, amount] : token_dests)
+          if (amount > 0)
+            desc.recipients.push_back({key.second, amount, key.first});
+        for (const auto& [token_id, totals] : token_totals)
+          desc.token_amounts.push_back({token_id, totals.first, totals.second});
 
         if (desc.change_amount > 0)
         {
@@ -1838,10 +1859,15 @@ namespace tools
     m_wallet->get_payments(payment_id, payment_list);
     for (auto& payment : payment_list)
     {
+      // A token payment's amount is in token units, not BDX. Callers that
+      // credit `amount` as BDX must never see one unless they asked for it.
+      if (payment.is_token() && !req.include_tokens)
+        continue;
       wallet_rpc::payment_details& rpc_payment = res.payments.emplace_back();
       rpc_payment.payment_id   = req.payment_id;
       rpc_payment.tx_hash      = tools::type_to_hex(payment.m_tx_hash);
       rpc_payment.amount       = payment.m_amount;
+      rpc_payment.token_id     = payment.is_token() ? tools::type_to_hex(payment.m_token_id) : "";
       rpc_payment.block_height = payment.m_block_height;
       rpc_payment.unlock_time  = payment.m_unlock_time;
       rpc_payment.locked       = !m_wallet->is_transfer_unlocked(payment.m_unlock_time, payment.m_block_height, payment.m_unmined_flash);
@@ -1865,10 +1891,13 @@ namespace tools
 
       for (auto & payment : payment_list)
       {
+        if (payment.second.is_token() && !req.include_tokens)
+          continue; // token units, not BDX: opt-in only
         wallet_rpc::payment_details& rpc_payment = res.payments.emplace_back();
         rpc_payment.payment_id   = tools::type_to_hex(payment.first);
         rpc_payment.tx_hash      = tools::type_to_hex(payment.second.m_tx_hash);
         rpc_payment.amount       = payment.second.m_amount;
+        rpc_payment.token_id     = payment.second.is_token() ? tools::type_to_hex(payment.second.m_token_id) : "";
         rpc_payment.block_height = payment.second.m_block_height;
         rpc_payment.unlock_time  = payment.second.m_unlock_time;
         rpc_payment.subaddr_index = payment.second.m_subaddr_index;
@@ -1911,10 +1940,13 @@ namespace tools
 
       for (auto & payment : payment_list)
       {
+        if (payment.is_token() && !req.include_tokens)
+          continue; // token units, not BDX: opt-in only
         wallet_rpc::payment_details& rpc_payment = res.payments.emplace_back();
         rpc_payment.payment_id   = payment_id_str;
         rpc_payment.tx_hash      = tools::type_to_hex(payment.m_tx_hash);
         rpc_payment.amount       = payment.m_amount;
+        rpc_payment.token_id     = payment.is_token() ? tools::type_to_hex(payment.m_token_id) : "";
         rpc_payment.block_height = payment.m_block_height;
         rpc_payment.unlock_time  = payment.m_unlock_time;
         rpc_payment.subaddr_index = payment.m_subaddr_index;
@@ -1955,8 +1987,11 @@ namespace tools
       {
         if (req.account_index != td.m_subaddr_index.major || (!req.subaddr_indices.empty() && req.subaddr_indices.count(td.m_subaddr_index.minor) == 0))
           continue;
+        if (td.is_zyphora() && !req.include_tokens)
+          continue; // token units, not BDX: opt-in only
         wallet_rpc::transfer_details& rpc_transfers = res.transfers.emplace_back();
         rpc_transfers.amount       = td.amount();
+        rpc_transfers.token_id     = td.is_zyphora() ? tools::type_to_hex(td.m_token_id) : "";
         rpc_transfers.spent        = td.m_spent;
         rpc_transfers.global_index = td.m_global_output_index;
         rpc_transfers.tx_hash      = tools::type_to_hex(td.m_txid);
@@ -2370,6 +2405,11 @@ namespace tools
 
     for (wallet::transfer_view& entry : transfers)
     {
+      // a token transfer's amount is in token units, not BDX. Callers that
+      // credit `amount` as BDX must never see one unless they asked for it, the
+      // same default get_payments/get_bulk_payments/incoming_transfers use.
+      if (!entry.token_id.empty() && !req.include_tokens)
+        continue;
       // TODO(beldex): This discrepancy between having to use pay_type if type is
       // empty and type if pay type is neither is super unintuitive.
       if (entry.pay_type == wallet::pay_type::in ||
@@ -2422,6 +2462,13 @@ namespace tools
 
     std::vector<wallet::transfer_view> transfers;
     m_wallet->get_transfers(args, transfers);
+
+    // a token transfer's amount is in token units, not BDX. Drop token
+    // transfers from the CSV unless the caller explicitly asked for them, the
+    // same default the other transfer-listing endpoints use.
+    if (!req.include_tokens)
+      transfers.erase(std::remove_if(transfers.begin(), transfers.end(),
+          [](const wallet::transfer_view& t) { return !t.token_id.empty(); }), transfers.end());
 
     const bool formatting = false;
     res.csv = m_wallet->transfers_to_csv(transfers, formatting);
@@ -4144,8 +4191,43 @@ namespace {
     require_open();
     MINT_TOKEN::response res{};
     crypto::token_id token_id;
-    if (!tools::hex_to_type(req.token_id, token_id))
+    if (!tools::hex_to_type(req.token_id, token_id) || token_id == crypto::null_tid)
       throw wallet_rpc_error{error_code::BAD_HEX, "Failed to parse token_id"};
+    if (req.amount == 0)
+      throw wallet_rpc_error{error_code::ZERO_DESTINATION, "Mint amount must be greater than zero"};
+
+    // Same pre-flight checks as the CLI `mint_token`: fail here with a clear
+    // error instead of building a tx the daemon is certain to reject.
+    nlohmann::json info_res;
+    try {
+      nlohmann::json info_req = nlohmann::json::object();
+      info_req["token_id"] = req.token_id;
+      info_res = m_wallet->json_rpc("get_token_info", info_req);
+    } catch (const std::exception& e) {
+      throw wallet_rpc_error{error_code::UNKNOWN_ERROR, std::string{"Failed to fetch token info from daemon: "} + e.what()};
+    }
+
+    // Only the token owner can mint: the ownership proof is signed with this
+    // wallet's spend key and verified against the on-chain descriptor.owner.
+    const std::string wallet_owner = tools::type_to_hex(m_wallet->get_account().get_keys().m_account_address.m_spend_public_key);
+    if (info_res.value("owner", "") != wallet_owner)
+      throw wallet_rpc_error{error_code::TX_NOT_POSSIBLE, "This wallet does not own the token: " + req.token_id};
+
+    // The supply cap is on cumulative issuance; burned tokens do not restore
+    // mint headroom. (Older daemons don't report remaining_mintable; the
+    // consensus check still applies there.)
+    if (const auto it = info_res.find("remaining_mintable"); it != info_res.end() && it->is_number_unsigned())
+    {
+      const uint64_t remaining = it->get<uint64_t>();
+      if (req.amount > remaining)
+        throw wallet_rpc_error{error_code::TX_NOT_POSSIBLE,
+            "Mint amount " + std::to_string(req.amount) + " exceeds the remaining mintable supply " +
+            std::to_string(remaining) + " (atomic units; burned tokens cannot be minted again)"};
+    }
+
+    // Minted tokens always go to the wallet's primary address (the owner key's
+    // own address). account_index / subaddr_indices only select which BDX
+    // outputs pay the fee.
     cryptonote::account_public_address dest_addr = m_wallet->get_account().get_keys().m_account_address;
     bool is_subaddress = false;
     std::vector<cryptonote::tx_destination_entry> dsts;

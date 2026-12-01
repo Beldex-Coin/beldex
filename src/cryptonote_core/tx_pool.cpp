@@ -40,6 +40,7 @@
 #include "cryptonote_tx_utils.h"
 #include "beldex_economy.h"
 #include "cryptonote_basic/token_descriptor_operation_utils.h"
+#include "cryptonote_core/token_history_utils.h"
 #include "cryptonote_basic/cryptonote_boost_serialization.h"
 #include "cryptonote_core/master_node_list.h"
 #include "cryptonote_config.h"
@@ -239,27 +240,47 @@ namespace cryptonote
       // ownership away from its signer). Same rationale as the BNS branch above. burn_token
       // is intentionally excluded: it doesn't mutate the descriptor other tokens read
       // ownership/supply from, so it can safely coexist with a pending op on the same id.
-      cryptonote::tx_extra_token_descriptor_operation data{};
-      size_t op_index = 0;
-      bool saw_token_op = false;
-      while (cryptonote::get_token_descriptor_operation_from_tx_extra(tx.extra, data, op_index++))
+      // parse tx_extra ONCE and pull out the token operations, rather than
+      // re-parsing the whole extra on every iteration. get_field_from_tx_extra
+      // re-parses from scratch on each call, so the old while-loop was O(n^2) in
+      // the number of fields: a tx packed with minimal token fields could stall
+      // the pool here for ~a minute -- and this runs before check_tx_inputs, so
+      // the tx could be otherwise invalid and cost the attacker nothing. A valid
+      // token tx carries exactly one token descriptor operation (consensus
+      // enforces this in validate_token_transaction_fees), so reject any other
+      // count now, after a single O(n) parse.
+      std::vector<cryptonote::tx_extra_field> extra_fields;
+      if (!cryptonote::parse_tx_extra(tx.extra, extra_fields))
       {
-        saw_token_op = true;
-        const crypto::token_id token_id = cryptonote::get_or_calculate_token_id(data);
-        crypto::hash holder{};
-        if (token_op_in_pool(token_id, get_transaction_hash(tx), holder))
+        MERROR("Could not parse tx_extra for token tx: " << get_transaction_hash(tx) << ", rejecting");
+        return true;
+      }
+      const cryptonote::tx_extra_token_descriptor_operation* data = nullptr;
+      size_t token_op_count = 0;
+      for (const auto& field : extra_fields)
+        if (const auto* op = std::get_if<cryptonote::tx_extra_token_descriptor_operation>(&field))
         {
-          LOG_PRINT_L1("New TX: " << get_transaction_hash(tx) << ", has TX: " << holder
-              << " from the pool that already carries an operation on the same token_id.");
-          if (reason)
-            *reason = "a token operation for this token_id is already pending in the mempool (tx " + tools::type_to_hex(holder) + ")";
-          return true;
+          data = op;
+          ++token_op_count;
         }
+
+      if (token_op_count != 1)
+      {
+        MERROR("Token tx " << get_transaction_hash(tx) << " must carry exactly one token descriptor operation, found "
+            << token_op_count << ", rejecting");
+        if (reason)
+          *reason = "token transaction must carry exactly one token descriptor operation";
+        return true;
       }
 
-      if (!saw_token_op)
+      const crypto::token_id token_id = cryptonote::get_or_calculate_token_id(*data);
+      crypto::hash holder{};
+      if (token_op_in_pool(token_id, get_transaction_hash(tx), holder))
       {
-        MERROR("Could not get token descriptor operation from tx: " << get_transaction_hash(tx) << ", tx to add is possibly invalid, rejecting");
+        LOG_PRINT_L1("New TX: " << get_transaction_hash(tx) << ", has TX: " << holder
+            << " from the pool that already carries an operation on the same token_id.");
+        if (reason)
+          *reason = "a token operation for this token_id is already pending in the mempool (tx " + tools::type_to_hex(holder) + ")";
         return true;
       }
     }
@@ -483,7 +504,13 @@ namespace cryptonote
           m_blockchain.add_txpool_tx(id, blob, meta);
           if (!insert_key_images(tx, id, opts.kept_by_block))
             return false;
-          index_token_ops(tx, id);
+          // Deliberately NOT index_token_ops(): this tx failed its input
+          // check, which is where a token operation's ownership proof is
+          // verified. Anyone can deliver such a tx inside a block message, so
+          // letting it hold the per-token pending slot would let an outsider
+          // block the owner's own register/mint/update for free. If it does
+          // become valid later, fill_block_template still keeps two operations
+          // on one token out of the same block.
           m_txs_by_fee_and_receive_time.emplace(std::tuple<bool, double, std::time_t>(non_standard_tx, fee / (double)(tx_weight ? tx_weight : 1), receive_time), id);
           lock.commit();
         }
@@ -1595,6 +1622,56 @@ namespace cryptonote
       }
     }
 
+    // token operations are validated against token state at admission and
+    // never re-checked, while each register/mint/update holds its token's
+    // exclusive pending slot (m_pending_token_ops). A block can invalidate a
+    // pooled op forever -- an ownership transfer landing before a pooled mint,
+    // a register beating a competing register, a reorg replaying ops in an
+    // order that no longer applies -- and without eviction the dead op squats
+    // the slot for MEMPOOL_TX_LIVETIME (3 days), blocking the owner's
+    // replacement on this node. Re-validate pooled token ops against the
+    // post-block token state and drop the ones that can no longer apply.
+    // kept_by_block txs are exempt, as in the state-change pruning above: they
+    // may belong to an alt chain the node could still reorg onto.
+    if (blk.major_version >= feature::PRIVACY_TOKENS)
+    {
+      for (const transaction &pool_tx : pool_txs)
+      {
+        if (pool_tx.type != txtype::register_privacy_token && pool_tx.type != txtype::mint_token &&
+            pool_tx.type != txtype::update_token && pool_tx.type != txtype::burn_token)
+          continue;
+
+        crypto::hash tx_hash;
+        if (!get_transaction_hash(pool_tx, tx_hash))
+        {
+          MERROR("Failed to get transaction hash from txpool to re-validate a token operation");
+          continue;
+        }
+
+        txpool_tx_meta_t meta;
+        if (!m_blockchain.get_txpool_tx_meta(tx_hash, meta))
+        {
+          MERROR("Failed to get tx meta from txpool to re-validate a token operation");
+          continue;
+        }
+        if (meta.kept_by_block)
+          continue;
+
+        std::string reason;
+        if (validate_tx_token_operations_against_db(m_blockchain.get_db(), pool_tx, reason, blk.major_version))
+          continue;
+
+        LOG_PRINT_L1("Evicting token operation tx " << tx_hash
+            << " invalidated by the new block, releasing its token's pending slot: " << reason);
+        transaction tx;
+        cryptonote::blobdata blob;
+        size_t tx_weight;
+        uint64_t fee;
+        bool relayed, do_not_relay, double_spend_seen;
+        take_tx(tx_hash, tx, blob, tx_weight, fee, relayed, do_not_relay, double_spend_seen);
+      }
+    }
+
     return true;
   }
   //---------------------------------------------------------------------------------
@@ -2035,10 +2112,17 @@ end:
         continue;
       }
 
+      // burn_token is deliberately NOT part of the per-token block slot:
+      // a burn only moves current_supply, which no other operation reads from
+      // its own descriptor any more (an update's restated supply is ignored),
+      // so burns compose safely with any same-token operation in one block.
+      // Counting them would let any dust-holder outbid the owner's mint or
+      // update for the token's slot every block. Mirrors the pool-admission
+      // dedup, which likewise excludes burns.
       const bool is_token_tx =
           version >= feature::PRIVACY_TOKENS &&
           (is_token_registration || tx.type == txtype::mint_token ||
-           tx.type == txtype::update_token || tx.type == txtype::burn_token);
+           tx.type == txtype::update_token);
 
       if (is_token_tx)
       {
@@ -2219,7 +2303,12 @@ end:
           MFATAL("Failed to insert key images from txpool tx");
           return false;
         }
-        index_token_ops(tx, txid);
+        // Only a tx whose inputs were verified may hold the per-token pending
+        // slot (see add_tx). A tx stored with a failed input check has no
+        // max_used_block_id; one that passed always has, since every token
+        // operation spends at least one native input for its fee.
+        if (meta.max_used_block_id != crypto::null_hash)
+          index_token_ops(tx, txid);
 
         const bool non_standard_tx = !tx.is_transfer();
         m_txs_by_fee_and_receive_time.emplace(std::tuple<bool, double, time_t>(non_standard_tx, meta.fee / (double)meta.weight, meta.receive_time), txid);

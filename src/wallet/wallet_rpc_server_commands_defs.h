@@ -518,16 +518,26 @@ namespace tools::wallet_rpc {
 
     struct recipient
     {
-      std::string address; // Destination public address.
-      uint64_t amount;     // Amount in atomic units.
+      std::string address;  // Destination public address.
+      uint64_t amount;      // Amount in atomic units of the asset named by `token_id`.
+      std::string token_id; // Privacy token id (hex) this amount is denominated in; empty for native BDX.
+
+      KV_MAP_SERIALIZABLE
+    };
+
+    struct token_amount
+    {
+      std::string token_id; // Privacy token id (hex).
+      uint64_t amount_in;   // Amount of this token spent by the inputs, in the token's atomic units.
+      uint64_t amount_out;  // Amount of this token sent to outputs (including change back to the sender), in the token's atomic units. Less than amount_in for a burn, more for a mint/registration.
 
       KV_MAP_SERIALIZABLE
     };
 
     struct transfer_description
     {
-      uint64_t amount_in;              // Amount in, in atomic units.
-      uint64_t amount_out;             // amount out, in atomic units.
+      uint64_t amount_in;              // Native BDX amount in, in atomic units (privacy token inputs are reported in token_amounts).
+      uint64_t amount_out;             // Native BDX amount out, in atomic units (privacy token outputs are reported in token_amounts).
       uint32_t ring_size;              // Ring size of transfer.
       uint64_t unlock_time;            // Number of blocks before the beldex can be spent (0 represents the default network lock time).
       std::list<recipient> recipients; // List of addresses and amounts.
@@ -537,6 +547,7 @@ namespace tools::wallet_rpc {
       uint64_t fee;                    // Fee of the transaction in atomic units.
       uint32_t dummy_outputs;          //
       std::string extra;               // Data stored in the tx extra represented in hex.
+      std::list<token_amount> token_amounts; // Per privacy token input/output totals; empty for a native-only transfer.
 
       KV_MAP_SERIALIZABLE
     };
@@ -771,7 +782,8 @@ namespace tools::wallet_rpc {
   {
     std::string payment_id;                     // Payment ID matching the input parameter.
     std::string tx_hash;                        // Transaction hash used as the transaction ID.
-    uint64_t amount;                            // Amount for this payment.
+    uint64_t amount;                            // Amount for this payment: atomic BDX, or atomic units of the token when token_id is set.
+    std::string token_id;                       // Privacy token this payment is in (hex). Empty for BDX.
     uint64_t block_height;                      // Height of the block that first confirmed this payment.
     uint64_t unlock_time;                       // Time (in block height) until this payment is safe to spend.
     bool locked;                                // If the payment is spendable or not
@@ -790,6 +802,7 @@ namespace tools::wallet_rpc {
     struct request
     {
       std::string payment_id; // Payment ID used to find the payments (16 characters hex).
+      bool include_tokens;    // (Optional) Also return privacy-token payments, each with token_id set. Defaults to false: BDX payments only.
 
       KV_MAP_SERIALIZABLE
     };
@@ -817,6 +830,7 @@ namespace tools::wallet_rpc {
     {
       std::vector<std::string> payment_ids; // Payment IDs used to find the payments (16 characters hex).
       uint64_t min_block_height;            // The block height at which to start looking for payments.
+      bool include_tokens;                  // (Optional) Also return privacy-token payments, each with token_id set. Defaults to false: BDX payments only.
 
       KV_MAP_SERIALIZABLE
     };
@@ -833,7 +847,8 @@ namespace tools::wallet_rpc {
   //
   struct transfer_details
   {
-    uint64_t amount;                            // Amount of this transfer.
+    uint64_t amount;                            // Amount of this transfer: atomic BDX, or atomic units of the token when token_id is set.
+    std::string token_id;                       // Privacy token this output is in (hex). Empty for BDX.
     bool spent;                                 // Indicates if this transfer has been spent.
     uint64_t global_index;                      // The index into the global list of transactions grouped by amount in the Beldex network.
     std::string tx_hash;                        // Several incoming transfers may share the same hash if they were in the same transaction.
@@ -858,6 +873,7 @@ namespace tools::wallet_rpc {
       std::string transfer_type;          // "all": all the transfers, "available": only transfers which are not yet spent, OR "unavailable": only transfers which are already spent.
       uint32_t account_index;             // (Optional) Return transfers for this account. (defaults to 0)
       std::set<uint32_t> subaddr_indices; // (Optional) Return transfers sent to these subaddresses.
+      bool include_tokens;                // (Optional) Also return privacy-token outputs, each with token_id set. Defaults to false: BDX outputs only.
 
       KV_MAP_SERIALIZABLE
     };
@@ -1267,6 +1283,7 @@ BELDEX_RPC_DOC_INTROSPECT
       uint32_t account_index;             // (Optional) Index of the account to query for transfers. (defaults to 0)
       std::set<uint32_t> subaddr_indices; // (Optional) List of subaddress indices to query for transfers. (defaults to 0)
       bool all_accounts;                  // If true, return transfers for all accounts, subaddr_indices and account_index are ignored
+      bool include_tokens;                // (Optional) Also return privacy-token transfers, each with token_id set. Defaults to false: BDX transfers only.
 
       KV_MAP_SERIALIZABLE
     };
@@ -2712,6 +2729,10 @@ This command is only required if the open wallet is one of the owners of a BNS r
   };
 
   // HF21: Mint additional tokens for an existing privacy token.
+  // The wallet must own the token. `amount` is in atomic units (the CLI
+  // `mint_token` takes a display amount and scales it by decimal_point).
+  // Minted tokens are sent to the wallet's primary address; account_index and
+  // subaddr_indices only choose the BDX outputs that pay the fee.
   struct MINT_TOKEN : RESTRICTED
   {
     static constexpr auto names() { return NAMES("mint_token"); }
