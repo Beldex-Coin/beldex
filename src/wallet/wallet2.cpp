@@ -11154,10 +11154,14 @@ void wallet2::get_outs(std::vector<std::vector<tools::wallet2::get_outs_entry>> 
       }
 
       // make sure the real outputs we asked for are really included, along
-      // with the correct key and mask: this guards against an active attack
-      // where the node sends dummy data for all outputs, and we then send
-      // the real one, which the node can then tell from the fake outputs,
-      // as it has different data than the dummy data it had sent earlier
+      // with the correct key, mask and blinded token id: this guards against
+      // an active attack where the node sends dummy data for all outputs, and
+      // we then send the real one, which the node can then tell from the fake
+      // outputs, as it has different data than the dummy data it had sent
+      // earlier. The blinded token id must be checked too: it goes into the
+      // ZY_sig ring (ring_T), and the real member's is taken from our own
+      // copy, so a node lying only about that field could otherwise single
+      // out the real input. It is null_tid for native outputs on both sides.
       bool real_out_found = false;
       for (size_t n = 0; n < requested_outputs_count; ++n)
       {
@@ -11165,10 +11169,11 @@ void wallet2::get_outs(std::vector<std::vector<tools::wallet2::get_outs_entry>> 
         if (get_outputs[i].index == td.m_global_output_index)
           if (got_outs[i].key == real_out_key)  // handles both txout_to_key and tx_out_zyphora
             if (got_outs[i].mask == mask)
-            {
-              real_out_found = true;
-              break;
-            }
+              if (got_outs[i].blinded_token_id == real_out_blinded_token_id)
+              {
+                real_out_found = true;
+                break;
+              }
       }
       THROW_WALLET_EXCEPTION_IF(!real_out_found, error::wallet_internal_error,
           "Daemon response did not include the requested real output");
