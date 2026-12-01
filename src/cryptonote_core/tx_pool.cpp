@@ -240,7 +240,7 @@ namespace cryptonote
       // ownership away from its signer). Same rationale as the BNS branch above. burn_token
       // is intentionally excluded: it doesn't mutate the descriptor other tokens read
       // ownership/supply from, so it can safely coexist with a pending op on the same id.
-      // N3: parse tx_extra ONCE and pull out the token operations, rather than
+      // parse tx_extra ONCE and pull out the token operations, rather than
       // re-parsing the whole extra on every iteration. get_field_from_tx_extra
       // re-parses from scratch on each call, so the old while-loop was O(n^2) in
       // the number of fields: a tx packed with minimal token fields could stall
@@ -1622,7 +1622,7 @@ namespace cryptonote
       }
     }
 
-    // M10: token operations are validated against token state at admission and
+    // token operations are validated against token state at admission and
     // never re-checked, while each register/mint/update holds its token's
     // exclusive pending slot (m_pending_token_ops). A block can invalidate a
     // pooled op forever -- an ownership transfer landing before a pooled mint,
@@ -2112,7 +2112,7 @@ end:
         continue;
       }
 
-      // burn_token is deliberately NOT part of the per-token block slot (M9):
+      // burn_token is deliberately NOT part of the per-token block slot:
       // a burn only moves current_supply, which no other operation reads from
       // its own descriptor any more (an update's restated supply is ignored),
       // so burns compose safely with any same-token operation in one block.

@@ -2427,7 +2427,7 @@ void wallet2::process_new_transaction(const crypto::hash &txid, const cryptonote
                 return value.index == tx_scan_info[o].received->index &&
                   value.amount == tx_scan_info[o].amount &&
                   value.unlock_time == tx_scan_info[o].unlock_time &&
-                  value.token_id == tx_scan_info[o].token_id; // N4: match the asset too, or a duplicate native output can remove a token entry
+                  value.token_id == tx_scan_info[o].token_id; // match the asset too, or a duplicate native output can remove a token entry
               }
             );
           THROW_WALLET_EXCEPTION_IF(iter == tx_money_got_in_outs.end(), error::wallet_internal_error, "Could not find the output we just added, this should never happen");
@@ -2448,7 +2448,7 @@ void wallet2::process_new_transaction(const crypto::hash &txid, const cryptonote
                 return value.index == tx_scan_info[o].received->index &&
                   value.amount == tx_scan_info[o].amount &&
                   value.unlock_time == tx_scan_info[o].unlock_time &&
-                  value.token_id == tx_scan_info[o].token_id; // N4: match the asset too, or a duplicate native output can remove a token entry
+                  value.token_id == tx_scan_info[o].token_id; // match the asset too, or a duplicate native output can remove a token entry
               }
             );
 
@@ -2476,7 +2476,7 @@ void wallet2::process_new_transaction(const crypto::hash &txid, const cryptonote
             smaller_output.unlock_time = unlock_time_it->second;
             smaller_output.amount = transfer.amount();
             smaller_output.index  = transfer.m_subaddr_index;
-            smaller_output.token_id = transfer.m_token_id; // N4: keep the asset so the match below cannot hit a different-asset entry
+            smaller_output.token_id = transfer.m_token_id; // keep the asset so the match below cannot hit a different-asset entry
 
             auto iter = std::find_if(
                 tx_money_got_in_outs.begin(),
@@ -2486,7 +2486,7 @@ void wallet2::process_new_transaction(const crypto::hash &txid, const cryptonote
                   return value.index == smaller_output.index &&
                     value.amount == smaller_output.amount &&
                     value.unlock_time == smaller_output.unlock_time &&
-                    value.token_id == smaller_output.token_id; // N4: match the asset too
+                    value.token_id == smaller_output.token_id; // match the asset too
                 }
               );
 
@@ -2505,7 +2505,7 @@ void wallet2::process_new_transaction(const crypto::hash &txid, const cryptonote
                 return value.index == tx_scan_info[o].received->index &&
                   value.amount == tx_scan_info[o].amount &&
                   value.unlock_time == tx_scan_info[o].unlock_time &&
-                  value.token_id == tx_scan_info[o].token_id; // N4: match the asset too, or a duplicate native output can remove a token entry
+                  value.token_id == tx_scan_info[o].token_id; // match the asset too, or a duplicate native output can remove a token entry
               }
             );
           THROW_WALLET_EXCEPTION_IF(transfer.amount() > iter->amount, error::wallet_internal_error, "Unexpected values of new and old outputs, new output is meant to be larger");
@@ -3496,7 +3496,7 @@ std::vector<wallet2::get_pool_state_tx> wallet2::get_pool_state(bool refreshed)
         // the inputs aren't spent anymore, since the tx failed
         for (size_t vini = 0; vini < pit->second.m_tx.vin.size(); ++vini)
         {
-          // M13: token inputs (txin_zy_input) must be released like native
+          // token inputs (txin_zy_input) must be released like native
           // ones, or a dropped token tx leaves them "spent" until a rescan.
           crypto::key_image k_image;
           if (const auto* in_native = std::get_if<txin_to_key>(&pit->second.m_tx.vin[vini]))
@@ -8355,7 +8355,7 @@ bool wallet2::sign_tx(unsigned_tx_set &exported_txs, std::vector<wallet2::pendin
       }
     }
 
-    // N6: independently verify, with THIS wallet's own keys, that the outputs
+    // independently verify, with THIS wallet's own keys, that the outputs
     // which actually return to us are exactly the ones the preparing (possibly
     // compromised) wallet claims are ours -- matched by IDENTITY, not by count.
     // is_out_to_acc_precomp re-derives each output's one-time key and, when it

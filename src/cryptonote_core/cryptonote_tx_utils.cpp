@@ -1511,7 +1511,7 @@ namespace cryptonote
                   if (!std::holds_alternative<txout_to_key>(tx.vout[i].target))
                       continue;
                   if (tx.get_unlock_time(i) == 0 || tx.get_unlock_time(i) >= cryptonote::MAX_BLOCK_NUMBER)
-                      continue; // must be locked, and locked by BLOCK HEIGHT (see C-1)
+                      continue; // must be locked, and locked by BLOCK HEIGHT
                   if (tx.vout[i].amount < tokens::registration_collateral_amount(tx_params.nettype))
                       continue;
                   collateral_index = i;

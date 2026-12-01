@@ -65,7 +65,7 @@ namespace
     return true;
   }
 
-  // M7: the owner must be given as a wallet address, never as a raw hex key.
+  // the owner must be given as a wallet address, never as a raw hex key.
   // The address's base58 checksum catches typos at parse time; a raw key has
   // no redundancy, so one mistyped character would silently become an owner
   // nobody holds and lock the token's mint/update forever. The key stored

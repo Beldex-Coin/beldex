@@ -272,7 +272,7 @@ bool ringdb::add_rings(const crypto::chacha_key &chacha_key, const cryptonote::t
 
   for (const auto &in: tx.vin)
   {
-    // M14: token inputs (txin_zy_input) carry the same key image and relative
+    // token inputs (txin_zy_input) carry the same key image and relative
     // ring offsets as native ones and must be remembered too, or a re-spend
     // picks a fresh ring that can be intersected with the first.
     const crypto::key_image *k_image = nullptr;
@@ -344,7 +344,7 @@ bool ringdb::remove_rings(const crypto::chacha_key &chacha_key, const cryptonote
   key_images.reserve(tx.vin.size());
   for (const auto &in: tx.vin)
   {
-    // M14: mirror add_rings -- token inputs are stored, so they must be
+    // mirror add_rings -- token inputs are stored, so they must be
     // removable by the same walk over the tx.
     if (const auto *txin = std::get_if<cryptonote::txin_to_key>(&in))
     {
