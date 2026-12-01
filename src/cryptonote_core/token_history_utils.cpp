@@ -398,7 +398,7 @@ bool apply_token_operation_to_state(
       if (d.total_max_supply != state.total_max_supply)
         return reject("update_token cannot modify total_max_supply");
       // The descriptor's current_supply is deliberately IGNORED here, not
-      // compared (M9): supply moves under the owner's feet -- any holder's
+      // compared: supply moves under the owner's feet -- any holder's
       // burn landing after the update was built would otherwise invalidate
       // the pending update, letting a dust burn censor the owner's updates
       // indefinitely. The update cannot change supply either way: the chain

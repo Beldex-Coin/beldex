@@ -203,23 +203,44 @@ namespace
     }
 
     std::optional<token_display_info> result;
-    try
+
+    // Prefer the wallet's own chain-validated metadata. The decimal point
+    // is committed into the token_id (get_or_calculate_token_id hashes the whole
+    // descriptor), so a value the wallet recorded from a registration it scanned
+    // cannot be spoofed by a malicious daemon. Only when the wallet has not seen
+    // the registration do we fall back to the unauthenticated get_token_info RPC
+    // -- and in that case the decimal used to scale amounts is NOT verified.
+    if (const auto validated = wallet.get_validated_token_info(token_id))
     {
-      const std::string token_hex = tools::type_to_hex(token_id);
-      const auto res = wallet.json_rpc("get_token_info", {{"token_id", token_hex}});
-
-      if (!res.contains("decimal_point") || !res["decimal_point"].is_number_unsigned())
-        return std::nullopt;
-
       token_display_info info{};
-      info.decimal_point = static_cast<uint8_t>(res["decimal_point"].get<unsigned>());
-      if (res.contains("ticker") && res["ticker"].is_string())
-        info.ticker = res["ticker"].get<std::string>();
+      info.decimal_point = validated->decimal_point;
+      info.ticker        = validated->ticker;
       result = std::move(info);
     }
-    catch (const std::exception&)
+    else
     {
-      return std::nullopt;
+      try
+      {
+        const std::string token_hex = tools::type_to_hex(token_id);
+        const auto res = wallet.json_rpc("get_token_info", {{"token_id", token_hex}});
+
+        if (!res.contains("decimal_point") || !res["decimal_point"].is_number_unsigned())
+          return std::nullopt;
+
+        token_display_info info{};
+        info.decimal_point = static_cast<uint8_t>(res["decimal_point"].get<unsigned>());
+        if (res.contains("ticker") && res["ticker"].is_string())
+          info.ticker = res["ticker"].get<std::string>();
+        result = std::move(info);
+
+        MWARNING("Token " << token_hex << " decimals came from the daemon (unverified): the wallet "
+                 "has not scanned this token's registration, so a malicious node could misreport its "
+                 "decimal point. Treat typed/displayed amounts for this token with caution.");
+      }
+      catch (const std::exception&)
+      {
+        return std::nullopt;
+      }
     }
 
     // Only cache successful lookups: the token may not be registered on the
@@ -9297,7 +9318,7 @@ bool simple_wallet::accept_loaded_tx(const std::function<size_t()> get_num_txes,
   std::unordered_map<cryptonote::account_public_address, dest_info> dests;
   int first_known_non_zero_change_index = -1;
   std::string payment_id_string = "";
-  // N6: surface the transaction type/operation so a mint, burn or ownership
+  // surface the transaction type/operation so a mint, burn or ownership
   // transfer cannot be presented to the signer as a plain fee-only transfer.
   std::set<std::string> tx_operations;
   for (size_t n = 0; n < get_num_txes(); ++n)
@@ -9376,7 +9397,7 @@ bool simple_wallet::accept_loaded_tx(const std::function<size_t()> get_num_txes,
 
     if (cd.change_dts.amount > 0)
     {
-      // N6: do not trust the (possibly compromised) preparing wallet's claim
+      // do not trust the (possibly compromised) preparing wallet's claim
       // that this output is "change". A real change output must resolve to one
       // of this wallet's own subaddresses; otherwise a payment to a third party
       // could be subtracted from the displayed amount and shown as change.
@@ -9424,7 +9445,7 @@ bool simple_wallet::accept_loaded_tx(const std::function<size_t()> get_num_txes,
         auto it = dests.find(cd.change_dts.addr);
         if (it != dests.end())
         {
-          // N6: a token-only transfer can have zero native change, so the
+          // a token-only transfer can have zero native change, so the
           // check above may not have run. Re-verify the change address is ours
           // with our own keys before crediting this token amount as change.
           if (!m_wallet->get_subaddress_index(cd.change_dts.addr))

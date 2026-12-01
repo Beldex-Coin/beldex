@@ -2405,7 +2405,7 @@ namespace tools
 
     for (wallet::transfer_view& entry : transfers)
     {
-      // N5: a token transfer's amount is in token units, not BDX. Callers that
+      // a token transfer's amount is in token units, not BDX. Callers that
       // credit `amount` as BDX must never see one unless they asked for it, the
       // same default get_payments/get_bulk_payments/incoming_transfers use.
       if (!entry.token_id.empty() && !req.include_tokens)
@@ -2463,7 +2463,7 @@ namespace tools
     std::vector<wallet::transfer_view> transfers;
     m_wallet->get_transfers(args, transfers);
 
-    // N5: a token transfer's amount is in token units, not BDX. Drop token
+    // a token transfer's amount is in token units, not BDX. Drop token
     // transfers from the CSV unless the caller explicitly asked for them, the
     // same default the other transfer-listing endpoints use.
     if (!req.include_tokens)
