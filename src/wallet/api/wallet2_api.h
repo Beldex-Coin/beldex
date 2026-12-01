@@ -115,6 +115,8 @@ struct PendingTransaction
 
 struct StakeUnlockResult
 {
+  // Callers delete through this base pointer, so the destructor must be virtual.
+  virtual ~StakeUnlockResult() = default;
   virtual bool success() = 0;
   virtual std::string msg() = 0;
   virtual PendingTransaction* ptx() = 0;

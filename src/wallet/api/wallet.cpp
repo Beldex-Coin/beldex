@@ -1138,28 +1138,51 @@ int WalletImpl::countBns()
 EXPORT
 std::vector<stakeInfo>* WalletImpl::listCurrentStakes() const
 {
-    std::vector<stakeInfo>* stakes = new std::vector<stakeInfo>;
+    auto stakes = std::make_unique<std::vector<stakeInfo>>();
 
-    auto response = wallet()->get_staked_master_nodes();
-    auto address = mainAddress();
-
-    for (const auto& node_info : response)
+    // The data comes from the daemon. Missing or mistyped fields must not throw
+    // out of the wallet API: an exception escaping into the C/FFI layer aborts
+    // the app.
+    try
     {
-       for (const auto& contributor : node_info["contributors"])
-        {
-            if(contributor["address"] == address){
-                auto &info = stakes->emplace_back();
-                info.mn_pubkey = node_info["master_node_pubkey"].get<std::string>();
-                info.stake = contributor["amount"].get<uint64_t>();
-                if(node_info["requested_unlock_height"] !=0)
-                    info.unlock_height = node_info["requested_unlock_height"].get<uint64_t>();
-                info.decommissioned = !node_info["active"] && node_info["funded"];
-                info.awaiting = !node_info["funded"];
-            }
+        auto response = wallet()->get_staked_master_nodes();
+        auto address = mainAddress();
 
+        if (!response.is_array() && !response.is_object())
+            return stakes.release();
+
+        for (const auto& node_info : response)
+        {
+            if (!node_info.is_object())
+                continue;
+
+            auto contributors = node_info.find("contributors");
+            if (contributors == node_info.end() || !contributors->is_array())
+                continue;
+
+            for (const auto& contributor : *contributors)
+            {
+                if (!contributor.is_object() || contributor.value("address", std::string{}) != address)
+                    continue;
+
+                auto &info = stakes->emplace_back();
+                info.mn_pubkey = node_info.value("master_node_pubkey", std::string{});
+                info.stake = contributor.value("amount", uint64_t{0});
+                if (uint64_t unlock_height = node_info.value("requested_unlock_height", uint64_t{0}); unlock_height != 0)
+                    info.unlock_height = unlock_height;
+                const bool active = node_info.value("active", false);
+                const bool funded = node_info.value("funded", false);
+                info.decommissioned = !active && funded;
+                info.awaiting = !funded;
+            }
         }
     }
-    return stakes;
+    catch (const std::exception &e)
+    {
+        LOG_ERROR(__FUNCTION__ << ": failed to list stakes: " << e.what());
+        setStatusError(std::string{tr("Failed to list stakes: ")} + e.what());
+    }
+    return stakes.release();
 }
 
 EXPORT

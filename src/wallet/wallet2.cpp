@@ -6126,7 +6126,7 @@ void wallet2::load(const fs::path& wallet_, const epee::wipeable_string& passwor
   }
   catch (const std::exception &e)
   {
-    MERROR("Failed to save rings, will try again next time");
+    MERROR("Failed to save rings, will try again next time: " << e.what());
   }
 
   try
@@ -8535,7 +8535,7 @@ bool wallet2::find_and_save_rings(bool force)
   {
     size_t ntxes = slice + SLICE_SIZE > txs_hashes.size() ? txs_hashes.size() - slice : SLICE_SIZE;
     nlohmann::json get_transactions_params{
-      {"txs_hashes", {hashes_to_hex(txs_hashes.begin() + slice, txs_hashes.begin() + ntxes)}},
+      {"txs_hashes", hashes_to_hex(txs_hashes.begin() + slice, txs_hashes.begin() + slice + ntxes)},
       {"data",true}
     };
     auto res = m_http_client.json_rpc("get_transactions", get_transactions_params);
