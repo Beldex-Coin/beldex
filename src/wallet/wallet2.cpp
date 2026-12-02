@@ -11576,18 +11576,18 @@ void wallet2::transfer_selected_rct(std::vector<cryptonote::tx_destination_entry
     LOG_PRINT_L2("Added dummy native output for burn_token to satisfy the HF17 two-output minimum");
   }
 
-  // A tx with privacy-token outputs may have at most
-  // TX_BULLETPROOF_PLUS_MAX_OUTPUTS outputs in total, native and token together
-  // (change included). Fail here, before any proof is generated, rather than
-  // build a tx the network rejects.
-  const auto too_many_token_tx_outputs = [](size_t outputs) {
-    return "Too many outputs for a privacy-token transaction: " + std::to_string(outputs) +
+  // A single transaction may have at most TX_BULLETPROOF_PLUS_MAX_OUTPUTS
+  // outputs in total (native and token together, change included), because the
+  // bulletproof+ range proof can aggregate no more than that. Fail here, before
+  // any proof is generated, with a clear message rather than letting rct
+  // serialization reject the finished tx with an opaque error.
+  const auto too_many_tx_outputs = [](size_t outputs) {
+    return "Too many outputs for a single transaction: " + std::to_string(outputs) +
         " including change, the maximum is " + std::to_string(cryptonote::TX_BULLETPROOF_PLUS_MAX_OUTPUTS) +
         " (native and token together). Send to fewer recipients per transaction.";
   };
-  const bool has_token_dsts = std::any_of(splitted_dsts.begin(), splitted_dsts.end(), [](const auto& d) { return d.is_zyphora(); });
-  THROW_WALLET_EXCEPTION_IF(has_token_dsts && splitted_dsts.size() > cryptonote::TX_BULLETPROOF_PLUS_MAX_OUTPUTS,
-      error::wallet_internal_error, too_many_token_tx_outputs(splitted_dsts.size()));
+  THROW_WALLET_EXCEPTION_IF(splitted_dsts.size() > cryptonote::TX_BULLETPROOF_PLUS_MAX_OUTPUTS,
+      error::wallet_internal_error, too_many_tx_outputs(splitted_dsts.size()));
 
   crypto::secret_key tx_key;
   std::vector<crypto::secret_key> additional_tx_keys;
@@ -11612,8 +11612,8 @@ void wallet2::transfer_selected_rct(std::vector<cryptonote::tx_destination_entry
   LOG_PRINT_L2("constructed tx, r="<<r);
   THROW_WALLET_EXCEPTION_IF(!r, error::tx_not_constructed, sources, dsts, unlock_time, m_nettype);
   // Construction can add outputs of its own, so check the finished tx as well.
-  THROW_WALLET_EXCEPTION_IF(tx.has_zyphora_outputs() && tx.vout.size() > cryptonote::TX_BULLETPROOF_PLUS_MAX_OUTPUTS,
-      error::wallet_internal_error, too_many_token_tx_outputs(tx.vout.size()));
+  THROW_WALLET_EXCEPTION_IF(tx.vout.size() > cryptonote::TX_BULLETPROOF_PLUS_MAX_OUTPUTS,
+      error::wallet_internal_error, too_many_tx_outputs(tx.vout.size()));
   THROW_WALLET_EXCEPTION_IF(upper_transaction_weight_limit <= get_transaction_weight(tx), error::tx_too_big, tx, upper_transaction_weight_limit);
 
   // work out the permutation done on sources
@@ -13148,6 +13148,24 @@ std::vector<wallet2::pending_tx> wallet2::create_transactions_2(std::vector<cryp
     }
   }
   LOG_PRINT_L2("done checking preferred");
+
+  // Group destinations by asset so all outputs of the same token id are
+  // contiguous, with native (null_tid) first. The selection loop only applies a
+  // picked output's leftover value to consecutive destinations of the *same*
+  // asset; if a native output's run is interrupted by a token destination, its
+  // remaining value is discarded and the native funds can be exhausted even
+  // with ample balance. Grouping keeps each asset's destinations together so a
+  // single large input pays them all before the asset boundary; the unspent
+  // input value is reclaimed as native change at construction. null_tid is all
+  // zero bytes, so a memcmp ordering places native first and groups tokens.
+  // Skipped when subtract_fee_from_outputs is set, since it indexes destinations.
+  if (subtract_fee_from_outputs.empty())
+  {
+    std::stable_sort(dsts.begin(), dsts.end(),
+        [](const cryptonote::tx_destination_entry& a, const cryptonote::tx_destination_entry& b) {
+          return memcmp(a.token_id.data, b.token_id.data, sizeof(a.token_id.data)) < 0;
+        });
+  }
 
   // while:
   // - we have something to send
