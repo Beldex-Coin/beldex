@@ -11131,28 +11131,6 @@ void wallet2::get_outs(std::vector<std::vector<tools::wallet2::get_outs_entry>> 
                 td.m_tx.vout[td.m_internal_output_index].target).blinded_token_id
           : crypto::null_tid;
 
-      uint64_t num_outs = 0;
-      const uint64_t amount = td.is_rct() ? 0 : td.amount();
-      const bool output_is_pre_fork = td.m_block_height < segregation_fork_height;
-      if (is_after_segregation_fork && m_segregate_pre_fork_outputs && output_is_pre_fork)
-        num_outs = segregation_limit[amount].first;
-      else for (const auto &he: res["histogram"])
-      {
-        if (he["amount"].get<uint64_t>() == amount)
-        {
-          num_outs = he["unlocked_instances"].get<uint64_t>();
-          break;
-        }
-      }
-      bool use_histogram = amount != 0 || !has_rct_distribution;
-      if (!use_histogram)
-      {
-        const bool spending_token = td.is_zyphora();
-        auto *picker = spending_token ? gamma_token_picker.get() : gamma_native_picker.get();
-        THROW_WALLET_EXCEPTION_IF(!picker, error::wallet_internal_error, "No gamma picker for spend type");
-        num_outs = picker->get_num_rct_outs();
-      }
-
       // make sure the real outputs we asked for are really included, along
       // with the correct key, mask and blinded token id: this guards against
       // an active attack where the node sends dummy data for all outputs, and
@@ -11189,23 +11167,27 @@ void wallet2::get_outs(std::vector<std::vector<tools::wallet2::get_outs_entry>> 
         {
           for (uint64_t out: ring)
           {
-            if (out < num_outs)
+            if (out == td.m_global_output_index)
+              continue; // the real output is already added above
+
+            // A saved ring member is a real global output index. On the rct
+            // path the per-type output count is a bucket count, not an index
+            // bound, so the two are not comparable; using it as a bound would
+            // drop every saved member past that count and silently rebuild the
+            // ring with fresh decoys, and re-spending the key image would then
+            // expose the real input by intersecting the two rings. Reuse the
+            // member iff it is one of the outputs we actually requested for
+            // this input -- the request was seeded from this same saved ring --
+            // and skip any we did not request (e.g. one now too recent), which
+            // matches the request-building side.
+            for (size_t o = 0; o < requested_outputs_count; ++o)
             {
-              if (out != td.m_global_output_index)
+              size_t i = base + o;
+              if (get_outputs[i].index == out)
               {
-                bool found = false;
-                for (size_t o = 0; o < requested_outputs_count; ++o)
-                {
-                  size_t i = base + o;
-                  if (get_outputs[i].index == out)
-                  {
-                    LOG_PRINT_L2("Index " << i << "/" << requested_outputs_count << ": idx " << get_outputs[i].index << " (real " << td.m_global_output_index << "), unlocked " << got_outs[i].unlocked << ", key " << got_outs[i].key << " (from existing ring)");
-                    tx_add_fake_output(outs, get_outputs[i].index, got_outs[i].key, got_outs[i].mask, td.m_global_output_index, got_outs[i].unlocked, got_outs[i].blinded_token_id);
-                    found = true;
-                    break;
-                  }
-                }
-                THROW_WALLET_EXCEPTION_IF(!found, error::wallet_internal_error, "Falied to find existing ring output in daemon out data");
+                LOG_PRINT_L2("Index " << i << "/" << requested_outputs_count << ": idx " << get_outputs[i].index << " (real " << td.m_global_output_index << "), unlocked " << got_outs[i].unlocked << ", key " << got_outs[i].key << " (from existing ring)");
+                tx_add_fake_output(outs, get_outputs[i].index, got_outs[i].key, got_outs[i].mask, td.m_global_output_index, got_outs[i].unlocked, got_outs[i].blinded_token_id);
+                break;
               }
             }
           }
@@ -11599,18 +11581,18 @@ void wallet2::transfer_selected_rct(std::vector<cryptonote::tx_destination_entry
     LOG_PRINT_L2("Added dummy native output for burn_token to satisfy the HF17 two-output minimum");
   }
 
-  // A tx with privacy-token outputs may have at most
-  // TX_BULLETPROOF_PLUS_MAX_OUTPUTS outputs in total, native and token together
-  // (change included). Fail here, before any proof is generated, rather than
-  // build a tx the network rejects.
-  const auto too_many_token_tx_outputs = [](size_t outputs) {
-    return "Too many outputs for a privacy-token transaction: " + std::to_string(outputs) +
+  // A single transaction may have at most TX_BULLETPROOF_PLUS_MAX_OUTPUTS
+  // outputs in total (native and token together, change included), because the
+  // bulletproof+ range proof can aggregate no more than that. Fail here, before
+  // any proof is generated, with a clear message rather than letting rct
+  // serialization reject the finished tx with an opaque error.
+  const auto too_many_tx_outputs = [](size_t outputs) {
+    return "Too many outputs for a single transaction: " + std::to_string(outputs) +
         " including change, the maximum is " + std::to_string(cryptonote::TX_BULLETPROOF_PLUS_MAX_OUTPUTS) +
         " (native and token together). Send to fewer recipients per transaction.";
   };
-  const bool has_token_dsts = std::any_of(splitted_dsts.begin(), splitted_dsts.end(), [](const auto& d) { return d.is_zyphora(); });
-  THROW_WALLET_EXCEPTION_IF(has_token_dsts && splitted_dsts.size() > cryptonote::TX_BULLETPROOF_PLUS_MAX_OUTPUTS,
-      error::wallet_internal_error, too_many_token_tx_outputs(splitted_dsts.size()));
+  THROW_WALLET_EXCEPTION_IF(splitted_dsts.size() > cryptonote::TX_BULLETPROOF_PLUS_MAX_OUTPUTS,
+      error::wallet_internal_error, too_many_tx_outputs(splitted_dsts.size()));
 
   crypto::secret_key tx_key;
   std::vector<crypto::secret_key> additional_tx_keys;
@@ -11635,8 +11617,8 @@ void wallet2::transfer_selected_rct(std::vector<cryptonote::tx_destination_entry
   LOG_PRINT_L2("constructed tx, r="<<r);
   THROW_WALLET_EXCEPTION_IF(!r, error::tx_not_constructed, sources, dsts, unlock_time, m_nettype);
   // Construction can add outputs of its own, so check the finished tx as well.
-  THROW_WALLET_EXCEPTION_IF(tx.has_zyphora_outputs() && tx.vout.size() > cryptonote::TX_BULLETPROOF_PLUS_MAX_OUTPUTS,
-      error::wallet_internal_error, too_many_token_tx_outputs(tx.vout.size()));
+  THROW_WALLET_EXCEPTION_IF(tx.vout.size() > cryptonote::TX_BULLETPROOF_PLUS_MAX_OUTPUTS,
+      error::wallet_internal_error, too_many_tx_outputs(tx.vout.size()));
   THROW_WALLET_EXCEPTION_IF(upper_transaction_weight_limit <= get_transaction_weight(tx), error::tx_too_big, tx, upper_transaction_weight_limit);
 
   // work out the permutation done on sources
@@ -13171,6 +13153,24 @@ std::vector<wallet2::pending_tx> wallet2::create_transactions_2(std::vector<cryp
     }
   }
   LOG_PRINT_L2("done checking preferred");
+
+  // Group destinations by asset so all outputs of the same token id are
+  // contiguous, with native (null_tid) first. The selection loop only applies a
+  // picked output's leftover value to consecutive destinations of the *same*
+  // asset; if a native output's run is interrupted by a token destination, its
+  // remaining value is discarded and the native funds can be exhausted even
+  // with ample balance. Grouping keeps each asset's destinations together so a
+  // single large input pays them all before the asset boundary; the unspent
+  // input value is reclaimed as native change at construction. null_tid is all
+  // zero bytes, so a memcmp ordering places native first and groups tokens.
+  // Skipped when subtract_fee_from_outputs is set, since it indexes destinations.
+  if (subtract_fee_from_outputs.empty())
+  {
+    std::stable_sort(dsts.begin(), dsts.end(),
+        [](const cryptonote::tx_destination_entry& a, const cryptonote::tx_destination_entry& b) {
+          return memcmp(a.token_id.data, b.token_id.data, sizeof(a.token_id.data)) < 0;
+        });
+  }
 
   // while:
   // - we have something to send
