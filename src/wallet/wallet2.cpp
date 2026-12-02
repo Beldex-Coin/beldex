@@ -11131,28 +11131,6 @@ void wallet2::get_outs(std::vector<std::vector<tools::wallet2::get_outs_entry>> 
                 td.m_tx.vout[td.m_internal_output_index].target).blinded_token_id
           : crypto::null_tid;
 
-      uint64_t num_outs = 0;
-      const uint64_t amount = td.is_rct() ? 0 : td.amount();
-      const bool output_is_pre_fork = td.m_block_height < segregation_fork_height;
-      if (is_after_segregation_fork && m_segregate_pre_fork_outputs && output_is_pre_fork)
-        num_outs = segregation_limit[amount].first;
-      else for (const auto &he: res["histogram"])
-      {
-        if (he["amount"].get<uint64_t>() == amount)
-        {
-          num_outs = he["unlocked_instances"].get<uint64_t>();
-          break;
-        }
-      }
-      bool use_histogram = amount != 0 || !has_rct_distribution;
-      if (!use_histogram)
-      {
-        const bool spending_token = td.is_zyphora();
-        auto *picker = spending_token ? gamma_token_picker.get() : gamma_native_picker.get();
-        THROW_WALLET_EXCEPTION_IF(!picker, error::wallet_internal_error, "No gamma picker for spend type");
-        num_outs = picker->get_num_rct_outs();
-      }
-
       // make sure the real outputs we asked for are really included, along
       // with the correct key and mask: this guards against an active attack
       // where the node sends dummy data for all outputs, and we then send
@@ -11184,23 +11162,27 @@ void wallet2::get_outs(std::vector<std::vector<tools::wallet2::get_outs_entry>> 
         {
           for (uint64_t out: ring)
           {
-            if (out < num_outs)
+            if (out == td.m_global_output_index)
+              continue; // the real output is already added above
+
+            // A saved ring member is a real global output index. On the rct
+            // path the per-type output count is a bucket count, not an index
+            // bound, so the two are not comparable; using it as a bound would
+            // drop every saved member past that count and silently rebuild the
+            // ring with fresh decoys, and re-spending the key image would then
+            // expose the real input by intersecting the two rings. Reuse the
+            // member iff it is one of the outputs we actually requested for
+            // this input -- the request was seeded from this same saved ring --
+            // and skip any we did not request (e.g. one now too recent), which
+            // matches the request-building side.
+            for (size_t o = 0; o < requested_outputs_count; ++o)
             {
-              if (out != td.m_global_output_index)
+              size_t i = base + o;
+              if (get_outputs[i].index == out)
               {
-                bool found = false;
-                for (size_t o = 0; o < requested_outputs_count; ++o)
-                {
-                  size_t i = base + o;
-                  if (get_outputs[i].index == out)
-                  {
-                    LOG_PRINT_L2("Index " << i << "/" << requested_outputs_count << ": idx " << get_outputs[i].index << " (real " << td.m_global_output_index << "), unlocked " << got_outs[i].unlocked << ", key " << got_outs[i].key << " (from existing ring)");
-                    tx_add_fake_output(outs, get_outputs[i].index, got_outs[i].key, got_outs[i].mask, td.m_global_output_index, got_outs[i].unlocked, got_outs[i].blinded_token_id);
-                    found = true;
-                    break;
-                  }
-                }
-                THROW_WALLET_EXCEPTION_IF(!found, error::wallet_internal_error, "Falied to find existing ring output in daemon out data");
+                LOG_PRINT_L2("Index " << i << "/" << requested_outputs_count << ": idx " << get_outputs[i].index << " (real " << td.m_global_output_index << "), unlocked " << got_outs[i].unlocked << ", key " << got_outs[i].key << " (from existing ring)");
+                tx_add_fake_output(outs, get_outputs[i].index, got_outs[i].key, got_outs[i].mask, td.m_global_output_index, got_outs[i].unlocked, got_outs[i].blinded_token_id);
+                break;
               }
             }
           }
