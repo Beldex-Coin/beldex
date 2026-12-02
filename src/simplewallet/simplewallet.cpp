@@ -8293,9 +8293,19 @@ bool simple_wallet::mint_token(const std::vector<std::string>& args_)
   // "100" means 100 whole tokens == 100 * 10^12 atomic units. Previously this
   // used get_xtype_from_string, which treated "100" as 100 atomic units and
   // silently minted a millionth-of-a-millionth of the intended amount.
-  uint8_t decimal_point = 0;
-  if (info_res.contains("decimal_point") && info_res["decimal_point"].is_number_unsigned())
-    decimal_point = static_cast<uint8_t>(info_res["decimal_point"].get<unsigned>());
+  // Take the decimal point from the wallet's chain-validated metadata (the
+  // decimal is committed into the token id), not the daemon's get_token_info
+  // reply, which a malicious node could misreport to mis-size the mint while the
+  // confirmation below shows what was typed. get_token_display_info falls back
+  // to the unverified daemon value -- with a warning -- only when this wallet
+  // has not scanned the token's registration, matching transfer and burn.
+  const auto token_info = get_token_display_info(*m_wallet, token_id);
+  if (!token_info)
+  {
+    fail_msg_writer() << tr("Could not determine the token's decimal point for ") << args[0];
+    return false;
+  }
+  const uint8_t decimal_point = token_info->decimal_point;
 
   uint64_t amount;
   if (!parse_token_amount(amount, args[1], decimal_point))
