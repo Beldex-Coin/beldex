@@ -5218,13 +5218,15 @@ void simple_wallet::on_money_received(uint64_t height, const crypto::hash &txid,
     m_refresh_progress_reporter.update(height, true,m_wallet->nettype());
 }
 //----------------------------------------------------------------------------------------------------
-void simple_wallet::on_unconfirmed_money_received(uint64_t height, const crypto::hash &txid, const cryptonote::transaction& tx, uint64_t amount, const cryptonote::subaddress_index& subaddr_index)
+void simple_wallet::on_unconfirmed_money_received(uint64_t height, const crypto::hash &txid, const cryptonote::transaction& tx, uint64_t amount, const cryptonote::subaddress_index& subaddr_index, const crypto::token_id& token_id)
 {
   if (m_locked)
     return;
   message_writer(epee::console_color_green, false) << "\r" <<
     tr("Pending, txid ") << txid << ", " <<
-    format_received_amount(*m_wallet, txid, subaddr_index, amount, std::nullopt, true) << ", " <<
+    // A pending payment is not in the wallet's transfer list yet, so the asset
+    // cannot be looked up from there: use the token id the wallet scanned.
+    format_amount_with_token_id(*m_wallet, amount, token_id == crypto::null_tid ? "" : tools::type_to_hex(token_id), true) << ", " <<
     tr("idx ") << subaddr_index;
   if (m_auto_refresh_refreshing)
     m_cmd_binder.print_prompt();
