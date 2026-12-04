@@ -284,6 +284,34 @@ namespace {
     return outputs;
   }
 
+  // Counts the HF21 privacy-token inputs and outputs a candidate tx will
+  // carry, for the token-aware part of the size/weight estimate. Token
+  // outputs include one change output per distinct token spent, since
+  // transfer_selected_rct adds a token change output for every token with
+  // input/output imbalance.
+  std::pair<size_t, size_t> count_token_inputs_outputs(
+      const std::vector<tools::wallet2::transfer_details> &transfers,
+      const std::vector<size_t> &selected_transfers,
+      const std::vector<cryptonote::tx_destination_entry> &dsts)
+  {
+    size_t token_inputs = 0;
+    std::unordered_set<crypto::token_id> spent_tokens;
+    for (size_t idx: selected_transfers)
+    {
+      const crypto::token_id token_id = transfers[idx].get_token_id();
+      if (token_id != crypto::null_tid)
+      {
+        ++token_inputs;
+        spent_tokens.insert(token_id);
+      }
+    }
+    size_t token_outputs = spent_tokens.size(); // token change outputs
+    for (const auto &dt: dsts)
+      if (dt.token_id != crypto::null_tid)
+        ++token_outputs;
+    return {token_inputs, token_outputs};
+  }
+
 // Create on-demand to prevent static initialization order fiasco issues.
 struct options {
   const command_line::arg_descriptor<std::string> daemon_address = {"daemon-address", tools::wallet2::tr("Use beldexd RPC at [http://]<host>[:<port>]"), ""};
@@ -766,7 +794,7 @@ void drop_from_short_history(std::list<crypto::hash> &short_chain_history, size_
   }
 }
 
-size_t estimate_rct_tx_size(int n_inputs, int mixin, int n_outputs, size_t extra_size, bool clsag, bool bulletproof_plus)
+size_t estimate_rct_tx_size(int n_inputs, int mixin, int n_outputs, size_t extra_size, bool clsag, bool bulletproof_plus, int n_token_inputs = 0, int n_token_outputs = 0)
 {
   size_t size = 0;
 
@@ -813,13 +841,49 @@ size_t estimate_rct_tx_size(int n_inputs, int mixin, int n_outputs, size_t extra
   // txnFee
   size += 4;
 
-  LOG_PRINT_L2("estimated bulletproof rct tx size for " << n_inputs << " inputs with ring size " << (mixin+1) << " and " << n_outputs << " outputs: " << size << " (" << ((32 * n_inputs/*+1*/) + 2 * 32 * (mixin+1) * n_inputs + 32 * n_outputs) << " saved)");
+  // HF21 privacy-token (zyphora) extras that the generic estimate above does
+  // not know about.
+  //
+  // A zyphora input is signed by a ZY_sig instead of a regular CLSAG:
+  //   clsag_ggx   = s_g + s_x + c1 + D + E = 64*(mixin+1) + 96 bytes
+  //                 (vs CLSAG's 32*(mixin+1) + 64)
+  //   pseudo-outs = amount commitment + blinded token id = 64 (vs 32)
+  // so each token input costs an extra 32*(mixin+1) + 64 bytes, plus a few
+  // bytes of variant tag / vector length overhead.
+  if (n_token_inputs > 0)
+    size += n_token_inputs * (32 * (mixin+1) + 64 + 8);
+
+  if (n_token_outputs > 0)
+  {
+    // Each zyphora output additionally carries:
+    //  - a 32-byte blinded token id in vout,
+    //  - a 96-byte entry in the UG aggregation proof (E'_j, y0_j, y1_j),
+    //  - a BGE surjection proof of 32*(4 + 4*m) bytes, m = ceil(log4(ring)).
+    size_t bge_m = 0;
+    for (size_t cap = 1; cap < size_t(mixin + 1); cap *= 4)
+      ++bge_m;
+    size += n_token_outputs * (32 + 96 + 32 * (4 + 4 * bge_m) + 8);
+
+    // Per-tx extras when any zyphora output is present:
+    //  - a second Bulletproof+ (zy_outs_range_proof) covering the token
+    //    outputs on fixed generators,
+    //  - the aggregation proof's shared challenge c,
+    //  - the zy balance proof (P + linear composition proof).
+    size_t log_padded_token_outputs = 0;
+    while ((size_t(1) << log_padded_token_outputs) < size_t(n_token_outputs))
+      ++log_padded_token_outputs;
+    size += 32 * (6 + 2 * (6 + log_padded_token_outputs)) + 3; // token BP+
+    size += 32;  // aggregation proof challenge
+    size += 160; // balance proof + variant tags
+  }
+
+  LOG_PRINT_L2("estimated bulletproof rct tx size for " << n_inputs << " inputs (" << n_token_inputs << " token) with ring size " << (mixin+1) << " and " << n_outputs << " outputs (" << n_token_outputs << " token): " << size << " (" << ((32 * n_inputs/*+1*/) + 2 * 32 * (mixin+1) * n_inputs + 32 * n_outputs) << " saved)");
   return size;
 }
 
-uint64_t estimate_tx_weight(int n_inputs, int mixin, int n_outputs, size_t extra_size, bool clsag, bool bulletproof_plus)
+uint64_t estimate_tx_weight(int n_inputs, int mixin, int n_outputs, size_t extra_size, bool clsag, bool bulletproof_plus, int n_token_inputs = 0, int n_token_outputs = 0)
 {
-  size_t size = estimate_rct_tx_size(n_inputs, mixin, n_outputs, extra_size, clsag, bulletproof_plus);
+  size_t size = estimate_rct_tx_size(n_inputs, mixin, n_outputs, extra_size, clsag, bulletproof_plus, n_token_inputs, n_token_outputs);
   if (n_outputs > 2)    
   {
     const uint64_t bp_base = (32 * ((bulletproof_plus ? 6 : 9) + 7 * 2)) / 2; // notional size of a 2 output proof, normalized to 1 proof (ie, divided by 2)
@@ -835,9 +899,9 @@ uint64_t estimate_tx_weight(int n_inputs, int mixin, int n_outputs, size_t extra
   return size;
 }
 
-uint64_t estimate_fee(int n_inputs, int mixin, int n_outputs, size_t extra_size, bool clsag, bool bulletproof_plus, byte_and_output_fees base_fees, uint64_t fee_percent, uint64_t fee_fixed, uint64_t fee_quantization_mask)
+uint64_t estimate_fee(int n_inputs, int mixin, int n_outputs, size_t extra_size, bool clsag, bool bulletproof_plus, byte_and_output_fees base_fees, uint64_t fee_percent, uint64_t fee_fixed, uint64_t fee_quantization_mask, int n_token_inputs = 0, int n_token_outputs = 0)
 {
-  const size_t estimated_tx_weight = estimate_tx_weight(n_inputs, mixin, n_outputs, extra_size, clsag, bulletproof_plus);
+  const size_t estimated_tx_weight = estimate_tx_weight(n_inputs, mixin, n_outputs, extra_size, clsag, bulletproof_plus, n_token_inputs, n_token_outputs);
   LOG_PRINT_L1("estimated_tx_weight for rct tx: " << estimated_tx_weight);
   return calculate_fee_from_weight(base_fees, estimated_tx_weight, n_outputs, fee_percent, fee_fixed, fee_quantization_mask);
 }
@@ -13343,6 +13407,18 @@ std::vector<wallet2::pending_tx> wallet2::create_transactions_2(std::vector<cryp
     // clear any fake outs we'd already gathered, since we'll need a new set
     outs.clear();
 
+    // Token-aware weight estimate for the tx as selected so far: zyphora
+    // inputs/outputs carry much larger signatures and proofs than native ones
+    // (ZY_sig, BGE surjection, aggregation and balance proofs), so the token
+    // counts must feed the estimate or the weight-based split below triggers
+    // far too late and the finished tx blows the hard weight limit.
+    const auto estimate_current_tx_weight = [&]() {
+      const auto [token_ins, token_outs] = count_token_inputs_outputs(m_transfers, tx.selected_transfers, tx.dsts);
+      const size_t pending_token_out = (!dsts.empty() && dsts[0].token_id != crypto::null_tid) ? 1 : 0;
+      return estimate_tx_weight(tx.selected_transfers.size(), fake_outs_count, tx.dsts.size()+1, extra.size(), clsag, bulletproof_plus,
+          token_ins, token_outs + pending_token_out);
+    };
+
     if (adding_fee)
     {
       THROW_WALLET_EXCEPTION_IF(selected_token_id != crypto::null_tid, error::wallet_internal_error,
@@ -13353,7 +13429,7 @@ std::vector<wallet2::pending_tx> wallet2::create_transactions_2(std::vector<cryp
     else
     {
       while (!dsts.empty() && dsts[0].token_id == selected_token_id && dsts[0].amount <= available_amount &&
-             estimate_tx_weight(tx.selected_transfers.size(), fake_outs_count, tx.dsts.size()+1, extra.size(), clsag, bulletproof_plus) <
+             estimate_current_tx_weight() <
                  tx_weight_target(upper_transaction_weight_limit))
       {
         // we can fully pay that destination
@@ -13369,7 +13445,7 @@ std::vector<wallet2::pending_tx> wallet2::create_transactions_2(std::vector<cryp
       }
 
       if (available_amount > 0 && !dsts.empty() && dsts[0].token_id == selected_token_id &&
-          estimate_tx_weight(tx.selected_transfers.size(), fake_outs_count, tx.dsts.size()+1, extra.size(), clsag, bulletproof_plus) <
+          estimate_current_tx_weight() <
               tx_weight_target(upper_transaction_weight_limit)) {
         // we can partially fill that destination
         LOG_PRINT_L2("We can partially pay " << get_account_address_as_str(m_nettype, dsts[0].is_subaddress, dsts[0].addr) <<
@@ -13395,7 +13471,7 @@ std::vector<wallet2::pending_tx> wallet2::create_transactions_2(std::vector<cryp
       }
       else
       {
-        const size_t estimated_rct_tx_weight = estimate_tx_weight(tx.selected_transfers.size(), fake_outs_count, tx.dsts.size()+1, extra.size(), clsag, bulletproof_plus);
+        const size_t estimated_rct_tx_weight = estimate_current_tx_weight();
         const bool token_burn_pending = tx_params.tx_type == txtype::burn_token &&
             accumulated_outputs_by_token[tx_params.burn_token_id] < tx_params.burn_token_amount;
         try_tx = !token_burn_pending && (dsts.empty() || (estimated_rct_tx_weight >= tx_weight_target(upper_transaction_weight_limit)));
@@ -13408,7 +13484,10 @@ std::vector<wallet2::pending_tx> wallet2::create_transactions_2(std::vector<cryp
       pending_tx test_ptx;
 
       const size_t num_outputs = get_num_outputs(tx.dsts, m_transfers, tx.selected_transfers, tx_params);
-      needed_fee = estimate_fee(tx.selected_transfers.size(), fake_outs_count, num_outputs, extra.size(), clsag, bulletproof_plus, base_fee, fee_percent, fixed_fee, fee_quantization_mask);
+      {
+        const auto [token_ins, token_outs] = count_token_inputs_outputs(m_transfers, tx.selected_transfers, tx.dsts);
+        needed_fee = estimate_fee(tx.selected_transfers.size(), fake_outs_count, num_outputs, extra.size(), clsag, bulletproof_plus, base_fee, fee_percent, fixed_fee, fee_quantization_mask, token_ins, token_outs);
+      }
 
       std::unordered_map<crypto::token_id, uint64_t> inputs_by_token, outputs_by_token;
       for (size_t idx: tx.selected_transfers)
@@ -14048,9 +14127,21 @@ std::vector<wallet2::pending_tx> wallet2::create_transactions_burn(const std::ve
     // get a random unspent output and use it to pay next chunk. We try to alternate
     // dust and non dust to ensure we never get with only dust, from which we might
     // get a tx that can't pay for itself
+    // token-aware estimate inputs: a token burn spends zyphora inputs (much
+    // heavier ZY_sig signatures) and emits up to `outputs` token destinations.
+    const auto sweep_token_io = [&]() {
+      auto [token_ins, token_outs] = count_token_inputs_outputs(m_transfers, tx.selected_transfers, tx.dsts);
+      if (token_ins > 0)
+        token_outs += outputs;
+      return std::make_pair(token_ins, token_outs);
+    };
+
     uint64_t fee_dust_threshold;
     {
-      const uint64_t estimated_tx_weight_with_one_extra_output = estimate_tx_weight(tx.selected_transfers.size() + 1, fake_outs_count, tx.dsts.size()+1, extra_base.size(), clsag, bulletproof_plus);
+      const auto [token_ins, token_outs] = sweep_token_io();
+      const size_t probe_token_input = token_ins > 0 ? 1 : 0; // assume the next input matches the ones picked so far
+      const uint64_t estimated_tx_weight_with_one_extra_output = estimate_tx_weight(tx.selected_transfers.size() + 1, fake_outs_count, tx.dsts.size()+1, extra_base.size(), clsag, bulletproof_plus,
+          token_ins + probe_token_input, token_outs);
       fee_dust_threshold = calculate_fee_from_weight(base_fee, estimated_tx_weight_with_one_extra_output, outputs, fee_percent, fixed_fee, fee_quantization_mask);
     }
 
@@ -14077,7 +14168,9 @@ std::vector<wallet2::pending_tx> wallet2::create_transactions_burn(const std::ve
     // here, check if we need to sent tx and start a new one
     LOG_PRINT_L2("Considering whether to create a tx now, " << tx.selected_transfers.size() << " inputs, tx limit "
       << upper_transaction_weight_limit);
-    const size_t estimated_rct_tx_weight = estimate_tx_weight(tx.selected_transfers.size(), fake_outs_count, tx.dsts.size() + 2, extra_base.size(), clsag, bulletproof_plus);
+    const auto [sweep_token_ins, sweep_token_outs] = sweep_token_io();
+    const size_t estimated_rct_tx_weight = estimate_tx_weight(tx.selected_transfers.size(), fake_outs_count, tx.dsts.size() + 2, extra_base.size(), clsag, bulletproof_plus,
+        sweep_token_ins, sweep_token_outs);
     bool try_tx = (unused_dust_indices.empty() && unused_transfers_indices.empty()) || ( estimated_rct_tx_weight >= tx_weight_target(upper_transaction_weight_limit));
     LOG_PRINT_L2("Accumulated_outputs : " << accumulated_outputs);
     if (try_tx) {
@@ -14085,7 +14178,8 @@ std::vector<wallet2::pending_tx> wallet2::create_transactions_burn(const std::ve
       pending_tx test_ptx;
 
       const size_t num_outputs = get_num_outputs(tx.dsts, m_transfers, tx.selected_transfers, beldex_tx_params);
-      needed_fee = estimate_fee(tx.selected_transfers.size(), fake_outs_count, num_outputs, extra_base.size(), clsag, bulletproof_plus, base_fee, fee_percent, fixed_fee, fee_quantization_mask);
+      needed_fee = estimate_fee(tx.selected_transfers.size(), fake_outs_count, num_outputs, extra_base.size(), clsag, bulletproof_plus, base_fee, fee_percent, fixed_fee, fee_quantization_mask,
+          sweep_token_ins, sweep_token_outs);
 
       // add N - 1 outputs for correct initial fee estimation
       for (size_t i = 0; i < ((outputs > 1) ? outputs - 1 : outputs); ++i)
@@ -14274,6 +14368,16 @@ std::vector<wallet2::pending_tx> wallet2::create_transactions_from(const crypton
     if (attempt_token_sweep_without_native_fee_input)
       attempt_token_sweep_without_native_fee_input = false;
 
+    // token-aware estimate inputs: zyphora inputs/outputs carry much heavier
+    // signatures and proofs than native ones, so their counts must feed the
+    // weight estimate or token sweeps overfill the tx past the weight limit.
+    const auto sweep_token_io = [&]() {
+      auto [token_ins, token_outs] = count_token_inputs_outputs(m_transfers, tx.selected_transfers, tx.dsts);
+      if (token_ins > 0 && token_outs <= 1)
+        token_outs += outputs; // sweep destinations not yet materialized in tx.dsts
+      return std::make_pair(token_ins, token_outs);
+    };
+
     // get a random unspent output and use it to pay next chunk. We try to alternate
     // dust and non dust to ensure we never get with only dust, from which we might
     // get a tx that can't pay for itself
@@ -14281,7 +14385,10 @@ std::vector<wallet2::pending_tx> wallet2::create_transactions_from(const crypton
     {
       uint64_t fee_dust_threshold;
       {
-        const uint64_t estimated_tx_weight_with_one_extra_output = estimate_tx_weight(tx.selected_transfers.size() + 1, fake_outs_count, tx.dsts.size()+1, extra.size(), clsag, bulletproof_plus);
+        const auto [token_ins, token_outs] = sweep_token_io();
+        const size_t probe_token_input = token_ins > 0 ? 1 : 0; // assume the next input matches the ones picked so far
+        const uint64_t estimated_tx_weight_with_one_extra_output = estimate_tx_weight(tx.selected_transfers.size() + 1, fake_outs_count, tx.dsts.size()+1, extra.size(), clsag, bulletproof_plus,
+            token_ins + probe_token_input, token_outs);
         fee_dust_threshold = calculate_fee_from_weight(base_fee, estimated_tx_weight_with_one_extra_output, outputs, fee_percent, fixed_fee, fee_quantization_mask);
       }
 
@@ -14309,7 +14416,9 @@ std::vector<wallet2::pending_tx> wallet2::create_transactions_from(const crypton
     // here, check if we need to sent tx and start a new one
     LOG_PRINT_L2("Considering whether to create a tx now, " << tx.selected_transfers.size() << " inputs, tx limit "
       << upper_transaction_weight_limit);
-    const size_t estimated_rct_tx_weight = estimate_tx_weight(tx.selected_transfers.size(), fake_outs_count, tx.dsts.size() + 2, extra.size(), clsag, bulletproof_plus);
+    const auto [sweep_token_ins, sweep_token_outs] = sweep_token_io();
+    const size_t estimated_rct_tx_weight = estimate_tx_weight(tx.selected_transfers.size(), fake_outs_count, tx.dsts.size() + 2, extra.size(), clsag, bulletproof_plus,
+        sweep_token_ins, sweep_token_outs);
     bool try_tx = (unused_dust_indices.empty() && unused_transfers_indices.empty()) || ( estimated_rct_tx_weight >= tx_weight_target(upper_transaction_weight_limit));
 
     if (try_tx) {
@@ -14317,7 +14426,8 @@ std::vector<wallet2::pending_tx> wallet2::create_transactions_from(const crypton
       pending_tx test_ptx;
 
       const size_t num_outputs = get_num_outputs(tx.dsts, m_transfers, tx.selected_transfers, beldex_tx_params);
-      needed_fee = estimate_fee(tx.selected_transfers.size(), fake_outs_count, num_outputs, extra.size(), clsag, bulletproof_plus, base_fee, fee_percent, fixed_fee, fee_quantization_mask);
+      needed_fee = estimate_fee(tx.selected_transfers.size(), fake_outs_count, num_outputs, extra.size(), clsag, bulletproof_plus, base_fee, fee_percent, fixed_fee, fee_quantization_mask,
+          sweep_token_ins, sweep_token_outs);
 
       tx.dsts.clear();
       if (token_sweep_mode)
