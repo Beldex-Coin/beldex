@@ -1522,6 +1522,34 @@ std::optional<wallet2::token_cache_entry> wallet2::get_validated_token_info(cons
   return it->second;
 }
 //----------------------------------------------------------------------------------------------------
+std::optional<uint8_t> wallet2::get_verified_token_decimal_point(const crypto::token_id& token_id) const
+{
+  if (const auto validated = get_validated_token_info(token_id))
+    return validated->decimal_point;
+  return std::nullopt;
+}
+//----------------------------------------------------------------------------------------------------
+bool wallet2::parse_verified_token_amount(const crypto::token_id& token_id, std::string_view amount,
+                                          uint64_t& atomic_amount, std::string& error) const
+{
+  atomic_amount = 0;
+  const auto decimal_point = get_verified_token_decimal_point(token_id);
+  if (!decimal_point)
+  {
+    error = std::string{tr("Cannot verify the decimal point of token ")} + tools::type_to_hex(token_id) +
+        tr(": this wallet has not scanned the token's registration. Rescan the wallet from a "
+           "height before the token's registration, then try again.");
+    return false;
+  }
+  if (!cryptonote::parse_token_amount(atomic_amount, amount, *decimal_point))
+  {
+    error = std::string{tr("Invalid token amount: ")} + std::string{amount} + " (" +
+        tr("expected a number with at most ") + std::to_string(*decimal_point) + tr(" decimal places") + ")";
+    return false;
+  }
+  return true;
+}
+//----------------------------------------------------------------------------------------------------
 crypto::public_key wallet2::get_subaddress_spend_public_key(const cryptonote::subaddress_index& index) const
 {
   hw::device &hwdev = m_account.get_device();

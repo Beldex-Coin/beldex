@@ -890,6 +890,21 @@ private:
     // wallet has scanned a registration for, or nullopt if unknown. Prefer this
     // over the daemon's get_token_info reply, which is unauthenticated.
     std::optional<token_cache_entry> get_validated_token_info(const crypto::token_id& token_id) const;
+
+    // Decimal point of a privacy token, taken ONLY from a registration this
+    // wallet has scanned (m_token_descriptors, keyed by the token id recomputed
+    // from the registration's descriptor), never from the daemon's
+    // get_token_info. nullopt if the wallet has not scanned the registration.
+    std::optional<uint8_t> get_verified_token_decimal_point(const crypto::token_id& token_id) const;
+
+    // Converts a user-entered token amount in whole tokens (e.g. "10" or
+    // "10.25") into atomic units using the verified decimal point. This is the
+    // single place where typed token amounts are scaled: the CLI and the
+    // wallet API (GUI/mobile) both use it. On failure returns false and sets
+    // `error` (registration not scanned, malformed amount, too many decimal
+    // places, overflow).
+    bool parse_verified_token_amount(const crypto::token_id& token_id, std::string_view amount,
+                                     uint64_t& atomic_amount, std::string& error) const;
     crypto::public_key get_subaddress_spend_public_key(const cryptonote::subaddress_index& index) const;
     std::vector<crypto::public_key> get_subaddress_spend_public_keys(uint32_t account, uint32_t begin, uint32_t end) const;
     std::string get_subaddress_as_str(const cryptonote::subaddress_index& index) const;
