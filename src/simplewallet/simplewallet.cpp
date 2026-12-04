@@ -8491,8 +8491,8 @@ bool simple_wallet::burn_token(const std::vector<std::string>& args_)
           !cryptonote::add_token_descriptor_operation_to_tx_extra(extra, tdo),
           tools::error::wallet_internal_error,
           "Failed to encode token burn operation into tx extra");
-      LOG_PRINT_L0("Token ID: " << tools::type_to_hex(burn.token_id));
-      LOG_PRINT_L0("Amount: " << burn.amount);
+      LOG_PRINT_L2("Token ID: " << tools::type_to_hex(burn.token_id));
+      LOG_PRINT_L2("Amount: " << burn.amount);
     }
     LOG_PRINT_L0("Extra size: " << extra.size());
 

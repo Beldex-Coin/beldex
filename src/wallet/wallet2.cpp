@@ -2367,9 +2367,9 @@ void wallet2::process_new_transaction(const crypto::hash &txid, const cryptonote
                 update_multisig_rescan_info(*m_multisig_rescan_k, *m_multisig_rescan_info, m_transfers.size() - 1);
             }
             if (td.m_token_id != crypto::null_tid)
-              LOG_PRINT_L0("Received token: " << td.amount() << " atomic units, token_id " << tools::type_to_hex(td.m_token_id) << ", with tx: " << txid);
+              LOG_PRINT_L2("Received token: " << td.amount() << " atomic units, token_id " << tools::type_to_hex(td.m_token_id) << ", with tx: " << txid);
             else
-              LOG_PRINT_L0("Received money: " << print_money(td.amount()) << ", with tx: " << txid);
+              LOG_PRINT_L2("Received money: " << print_money(td.amount()) << ", with tx: " << txid);
             if (!ignore_callbacks && 0 != m_callback)
               m_callback->on_money_received(height, txid, tx, td.m_amount, td.m_subaddr_index, td.m_tx.unlock_time, flash);
           }
@@ -2591,9 +2591,9 @@ void wallet2::process_new_transaction(const crypto::hash &txid, const cryptonote
             THROW_WALLET_EXCEPTION_IF(transfer.m_spent, error::wallet_internal_error, "Inconsistent spent status");
 
             if (transfer.m_token_id != crypto::null_tid)
-              LOG_PRINT_L0("Received token: " << transfer.amount() << " atomic units, token_id " << tools::type_to_hex(transfer.m_token_id) << ", with tx: " << txid);
+              LOG_PRINT_L2("Received token: " << transfer.amount() << " atomic units, token_id " << tools::type_to_hex(transfer.m_token_id) << ", with tx: " << txid);
             else
-              LOG_PRINT_L0("Received money: " << print_money(transfer.amount()) << ", with tx: " << txid);
+              LOG_PRINT_L2("Received money: " << print_money(transfer.amount()) << ", with tx: " << txid);
             if (!ignore_callbacks && 0 != m_callback)
               m_callback->on_money_received(height, txid, tx, transfer.m_amount, transfer.m_subaddr_index, transfer.m_tx.unlock_time, flash);
           }
@@ -2636,7 +2636,7 @@ void wallet2::process_new_transaction(const crypto::hash &txid, const cryptonote
       }
       else
       {
-        LOG_PRINT_L0("Spent token: " << amount << " atomic units, token_id "
+        LOG_PRINT_L2("Spent token: " << amount << " atomic units, token_id "
             << tools::type_to_hex(td.get_token_id()) << ", with tx: " << txid);
       }
       if (subaddr_account && *subaddr_account != td.m_subaddr_index.major)
@@ -2646,7 +2646,7 @@ void wallet2::process_new_transaction(const crypto::hash &txid, const cryptonote
       if (!pool)
       {
         if (is_native_input)
-          LOG_PRINT_L0("Spent money: " << print_money(amount) << ", with tx: " << txid);
+          LOG_PRINT_L2("Spent money: " << print_money(amount) << ", with tx: " << txid);
         set_spent(it->second, height);
         if (!ignore_callbacks && 0 != m_callback)
           m_callback->on_money_spent(height, txid, tx, amount, td.get_token_id(), tx, td.m_subaddr_index);
@@ -11205,19 +11205,25 @@ void wallet2::get_outs(std::vector<std::vector<tools::wallet2::get_outs_entry>> 
             // ring with fresh decoys, and re-spending the key image would then
             // expose the real input by intersecting the two rings. Reuse the
             // member iff it is one of the outputs we actually requested for
-            // this input -- the request was seeded from this same saved ring --
-            // and skip any we did not request (e.g. one now too recent), which
-            // matches the request-building side.
+            // this input -- the request was seeded from this same saved ring.
+            // A member we did not request, or cannot use, is an error (below).
+            bool reused = false;
             for (size_t o = 0; o < requested_outputs_count; ++o)
             {
               size_t i = base + o;
               if (get_outputs[i].index == out)
               {
                 LOG_PRINT_L2("Index " << i << "/" << requested_outputs_count << ": idx " << get_outputs[i].index << " (real " << td.m_global_output_index << "), unlocked " << got_outs[i].unlocked << ", key " << got_outs[i].key << " (from existing ring)");
-                tx_add_fake_output(outs, get_outputs[i].index, got_outs[i].key, got_outs[i].mask, td.m_global_output_index, got_outs[i].unlocked, got_outs[i].blinded_token_id);
+                reused = tx_add_fake_output(outs, get_outputs[i].index, got_outs[i].key, got_outs[i].mask, td.m_global_output_index, got_outs[i].unlocked, got_outs[i].blinded_token_id);
                 break;
               }
             }
+            // A saved member that was not returned or is rejected (e.g. locked
+            // after a reorg) must not be replaced by a fresh decoy: a second,
+            // different ring for this key image would reveal the real input.
+            THROW_WALLET_EXCEPTION_IF(!reused, error::wallet_internal_error,
+                "Cannot reuse the saved ring for an output being spent: ring member " + std::to_string(out) +
+                " is not available (not returned by the daemon, still locked, or invalid) try again later.");
           }
         }
       }
