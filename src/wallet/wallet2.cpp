@@ -8608,15 +8608,16 @@ bool wallet2::sign_tx(unsigned_tx_set &exported_txs, std::vector<wallet2::pendin
     crypto::key_derivation derivation;
     std::vector<crypto::key_derivation> additional_derivations;
 
-    // compute public keys from out secret keys
-    crypto::public_key tx_pub_key;
-    crypto::secret_key_to_public_key(txs[n].tx_key, tx_pub_key);
-    std::vector<crypto::public_key> additional_tx_pub_keys;
-    for (const crypto::secret_key &skey: txs[n].additional_tx_keys)
-    {
-      additional_tx_pub_keys.resize(additional_tx_pub_keys.size() + 1);
-      crypto::secret_key_to_public_key(skey, additional_tx_pub_keys.back());
-    }
+    // Take the tx public keys from the transaction we just built, exactly as a
+    // scanning wallet would. They are not always secret*G: a native payment to
+    // a single subaddress uses R = s*D, and an additional key for a subaddress
+    // output is s_i*D_i (see construct_tx_with_tx_key). Recomputing them as
+    // secret*G made the wallet miss its own outputs in those transactions, so
+    // the ownership comparison below refused to sign valid transfers.
+    const crypto::public_key tx_pub_key = cryptonote::get_tx_pub_key_from_extra(tx);
+    THROW_WALLET_EXCEPTION_IF(tx_pub_key == crypto::null_pkey, error::wallet_internal_error,
+        "The constructed transaction has no tx public key");
+    const std::vector<crypto::public_key> additional_tx_pub_keys = cryptonote::get_additional_tx_pub_keys_from_extra(tx);
 
     // compute derivations
     hwdev.set_mode(hw::device::mode::TRANSACTION_PARSE);
