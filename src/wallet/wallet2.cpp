@@ -2055,6 +2055,11 @@ void wallet2::check_acc_out_precomp(const tx_out &o, const crypto::key_derivatio
 void wallet2::check_acc_out_precomp_once(const tx_out &o, const crypto::key_derivation &derivation, const std::vector<crypto::key_derivation> &additional_derivations, size_t i, const is_out_data *is_out_data, tx_scan_info_t &tx_scan_info, bool &already_seen) const
 {
   tx_scan_info.received = std::nullopt;
+  // The record is reused for every tx public key in the transaction. Clear the
+  // error left by an earlier pass (scan_output sets it when an output addressed
+  // to us fails to decode), otherwise the next pass would treat that skipped
+  // output as a lookup failure and abort the refresh.
+  tx_scan_info.error = false;
   if (already_seen)
     return;
   check_acc_out_precomp(o, derivation, additional_derivations, i, is_out_data, tx_scan_info);
