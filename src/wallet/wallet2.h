@@ -891,6 +891,31 @@ private:
     // over the daemon's get_token_info reply, which is unauthenticated.
     std::optional<token_cache_entry> get_validated_token_info(const crypto::token_id& token_id) const;
 
+    // What the token operation carried in an unsigned transaction's extra will
+    // do once signed. Decoded from the extra itself (the bytes that get signed),
+    // never from tx_type alone, so a cold-signing prompt can show it.
+    struct token_operation_details
+    {
+      bool present = false;                    // false for a transaction with no token operation
+      cryptonote::token_descriptor_operation_type type = cryptonote::token_descriptor_operation_type::undefined;
+      crypto::token_id token_id = crypto::null_tid;
+      bool has_amount = false;                 // register (initial supply), mint, burn
+      uint64_t amount = 0;                     // in the token's atomic units
+      std::optional<uint8_t> decimal_point;    // from the descriptor for a registration, else from a registration this wallet scanned
+      std::string ticker;                      // same sources as decimal_point; may be empty
+      bool has_descriptor = false;             // register, update
+      cryptonote::token_descriptor_base descriptor{};
+      bool owner_is_this_wallet = false;       // descriptor.owner is this wallet's main spend key
+    };
+    // Decodes the token operation of `cd`. Returns false with `error` set when
+    // the transaction must not be signed: a token tx type without exactly one
+    // operation, an operation that does not match the tx type, an operation in
+    // a non-token tx, or an operation missing the fields its type needs.
+    bool get_token_operation_details(const wallet::tx_construction_data& cd, token_operation_details& details, std::string& error) const;
+    // One line per fact a signer must see before approving `details`; empty
+    // when no operation is present.
+    std::vector<std::string> describe_token_operation(const token_operation_details& details) const;
+
     // Decimal point of a privacy token, taken ONLY from a registration this
     // wallet has scanned (m_token_descriptors, keyed by the token id recomputed
     // from the registration's descriptor), never from the daemon's

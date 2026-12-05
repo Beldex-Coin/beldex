@@ -1593,6 +1593,187 @@ std::optional<uint8_t> wallet2::get_verified_token_decimal_point(const crypto::t
   return std::nullopt;
 }
 //----------------------------------------------------------------------------------------------------
+bool wallet2::get_token_operation_details(const wallet::tx_construction_data& cd, token_operation_details& details, std::string& error) const
+{
+  using op_type = cryptonote::token_descriptor_operation_type;
+  details = {};
+
+  op_type expected = op_type::undefined;
+  switch (cd.tx_type)
+  {
+    case txtype::register_privacy_token: expected = op_type::register_token; break;
+    case txtype::mint_token:             expected = op_type::mint_token;     break;
+    case txtype::update_token:           expected = op_type::update_token;   break;
+    case txtype::burn_token:             expected = op_type::burn_token;     break;
+    default: break;
+  }
+  const bool token_tx = expected != op_type::undefined;
+
+  std::vector<cryptonote::tx_extra_field> fields;
+  if (!cryptonote::parse_tx_extra(cd.extra, fields))
+  {
+    if (!token_tx)
+      return true; // the chain finds no operation in an extra it cannot parse either
+    error = tr("the extra of a token transaction cannot be parsed");
+    return false;
+  }
+
+  const cryptonote::tx_extra_token_descriptor_operation* op = nullptr;
+  size_t count = 0;
+  for (const auto& field : fields)
+    if (const auto* p = std::get_if<cryptonote::tx_extra_token_descriptor_operation>(&field))
+    {
+      if (!op) op = p;
+      ++count;
+    }
+
+  if (!token_tx)
+  {
+    if (count == 0)
+      return true;
+    error = tr("the transaction carries a token operation but its type is not a token transaction type");
+    return false;
+  }
+  if (count != 1)
+  {
+    error = tr("a token transaction must carry exactly one token operation, found ") + std::to_string(count);
+    return false;
+  }
+  if (op->operation_type != expected)
+  {
+    error = tr("the token operation does not match the transaction type");
+    return false;
+  }
+
+  const bool has_token_id   = op->field_is_set(cryptonote::token_field_token_id);
+  const bool has_descriptor = op->field_is_set(cryptonote::token_field_descriptor);
+  const bool has_amount     = op->field_is_set(cryptonote::token_field_amount);
+
+  details.type = expected;
+  switch (expected)
+  {
+    case op_type::register_token:
+      if (!has_descriptor)
+      {
+        error = tr("the token registration carries no descriptor");
+        return false;
+      }
+      details.has_descriptor = true;
+      details.descriptor = op->descriptor;
+      details.has_amount = true;
+      details.amount = op->descriptor.current_supply;
+      details.decimal_point = op->descriptor.decimal_point;
+      details.ticker = op->descriptor.ticker;
+      break;
+
+    case op_type::mint_token:
+    case op_type::burn_token:
+      if (!has_token_id || !has_amount)
+      {
+        error = tr("the token mint or burn operation does not state its token id and amount");
+        return false;
+      }
+      details.has_amount = true;
+      details.amount = op->amount;
+      break;
+
+    case op_type::update_token:
+      if (!has_token_id || !has_descriptor)
+      {
+        error = tr("the token update operation does not state its token id and descriptor");
+        return false;
+      }
+      details.has_descriptor = true;
+      details.descriptor = op->descriptor;
+      break;
+
+    default:
+      error = tr("unknown token operation");
+      return false;
+  }
+
+  details.token_id = cryptonote::get_or_calculate_token_id(*op);
+  if (details.token_id == crypto::null_tid)
+  {
+    error = tr("the token operation has no valid token id");
+    return false;
+  }
+
+  if (expected != op_type::register_token)
+  {
+    // decimals and ticker only from a registration this wallet scanned; an
+    // update's descriptor restates them but comes from the unsigned file.
+    if (const auto known = get_validated_token_info(details.token_id))
+    {
+      details.decimal_point = known->decimal_point;
+      details.ticker = known->ticker;
+    }
+  }
+
+  if (details.has_descriptor)
+    details.owner_is_this_wallet =
+        details.descriptor.owner == m_account.get_keys().m_account_address.m_spend_public_key;
+
+  details.present = true;
+  return true;
+}
+//----------------------------------------------------------------------------------------------------
+std::vector<std::string> wallet2::describe_token_operation(const token_operation_details& details) const
+{
+  using op_type = cryptonote::token_descriptor_operation_type;
+  std::vector<std::string> lines;
+  if (!details.present)
+    return lines;
+
+  const std::string token_id_hex = tools::type_to_hex(details.token_id);
+  const auto amount_str = [&details](uint64_t amount) {
+    if (details.decimal_point)
+      return cryptonote::print_token_amount(amount, *details.decimal_point) +
+          (details.ticker.empty() ? std::string{} : " " + details.ticker);
+    return std::to_string(amount) + tr(" atomic units (this wallet has not scanned the token's registration, so the decimal point is unknown)");
+  };
+  const auto owner_str = [&details]() {
+    return tools::type_to_hex(details.descriptor.owner) +
+        (details.owner_is_this_wallet ? tr(" (this wallet)") : tr(" (NOT this wallet)"));
+  };
+
+  switch (details.type)
+  {
+    case op_type::register_token:
+      lines.push_back(std::string{tr("registers token ")} + details.descriptor.ticker + " (" + details.descriptor.full_name + "), " +
+          tr("token id ") + token_id_hex);
+      lines.push_back(std::string{tr("decimal point ")} + std::to_string(details.descriptor.decimal_point) +
+          tr(", initial supply ") + amount_str(details.amount) +
+          tr(", maximum supply ") + amount_str(details.descriptor.total_max_supply));
+      lines.push_back(std::string{tr("owner ")} + owner_str());
+      break;
+
+    case op_type::mint_token:
+      lines.push_back(std::string{tr("mints ")} + amount_str(details.amount) + tr(" of token ") + token_id_hex);
+      break;
+
+    case op_type::burn_token:
+      lines.push_back(std::string{tr("burns ")} + amount_str(details.amount) + tr(" of token ") + token_id_hex +
+          tr(" (destroyed permanently)"));
+      break;
+
+    case op_type::update_token:
+      lines.push_back(std::string{tr("updates token ")} + token_id_hex +
+          (details.ticker.empty() ? std::string{} : " (" + details.ticker + ")"));
+      if (details.owner_is_this_wallet)
+        lines.push_back(std::string{tr("owner after the update: ")} + owner_str());
+      else
+        lines.push_back(std::string{tr("WARNING: TRANSFERS OWNERSHIP of the token to ")} + owner_str() +
+            tr(". This cannot be undone: this wallet will no longer be able to mint or update the token"));
+      lines.push_back(std::string{tr("meta_info after the update: ")} + details.descriptor.meta_info);
+      break;
+
+    default:
+      break;
+  }
+  return lines;
+}
+//----------------------------------------------------------------------------------------------------
 bool wallet2::parse_verified_token_amount(const crypto::token_id& token_id, std::string_view amount,
                                           uint64_t& atomic_amount, std::string& error) const
 {
@@ -8344,6 +8525,14 @@ bool wallet2::sign_tx(unsigned_tx_set &exported_txs, std::vector<wallet2::pendin
   {
     auto& sd = exported_txs.txes[n];
     THROW_WALLET_EXCEPTION_IF(sd.sources.empty(), error::wallet_internal_error, "Empty sources");
+    {
+      // refuse a token operation that does not match the transaction type,
+      // on every signing path, whatever the caller's prompt showed.
+      token_operation_details token_op;
+      std::string token_op_error;
+      THROW_WALLET_EXCEPTION_IF(!get_token_operation_details(sd, token_op, token_op_error), error::wallet_internal_error,
+          "Refusing to sign: " + token_op_error);
+    }
     LOG_PRINT_L1(" " << (n+1) << ": " << sd.sources.size() << " inputs, ring size " << sd.sources[0].outputs.size());
     signed_txes.ptx.push_back(pending_tx());
     tools::wallet2::pending_tx &ptx = signed_txes.ptx.back();

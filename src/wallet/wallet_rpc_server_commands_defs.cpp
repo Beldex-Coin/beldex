@@ -292,6 +292,21 @@ KV_SERIALIZE_MAP_CODE_BEGIN(DESCRIBE_TRANSFER::token_amount)
 KV_SERIALIZE_MAP_CODE_END()
 
 
+KV_SERIALIZE_MAP_CODE_BEGIN(DESCRIBE_TRANSFER::token_operation)
+  KV_SERIALIZE(operation)
+  KV_SERIALIZE(token_id)
+  KV_SERIALIZE(amount)
+  KV_SERIALIZE(owner)
+  KV_SERIALIZE(owner_is_this_wallet)
+  KV_SERIALIZE(ticker)
+  KV_SERIALIZE(full_name)
+  KV_SERIALIZE(decimal_point)
+  KV_SERIALIZE(total_max_supply)
+  KV_SERIALIZE(meta_info)
+  KV_SERIALIZE(summary)
+KV_SERIALIZE_MAP_CODE_END()
+
+
 KV_SERIALIZE_MAP_CODE_BEGIN(DESCRIBE_TRANSFER::transfer_description)
   KV_SERIALIZE(amount_in)
   KV_SERIALIZE(amount_out)
@@ -305,6 +320,8 @@ KV_SERIALIZE_MAP_CODE_BEGIN(DESCRIBE_TRANSFER::transfer_description)
   KV_SERIALIZE(dummy_outputs)
   KV_SERIALIZE(extra)
   KV_SERIALIZE(token_amounts)
+  KV_SERIALIZE(tx_type)
+  KV_SERIALIZE(token_op)
 KV_SERIALIZE_MAP_CODE_END()
 
 

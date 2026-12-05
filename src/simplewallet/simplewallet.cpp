@@ -9336,10 +9336,26 @@ bool simple_wallet::accept_loaded_tx(const std::function<size_t()> get_num_txes,
   // surface the transaction type/operation so a mint, burn or ownership
   // transfer cannot be presented to the signer as a plain fee-only transfer.
   std::set<std::string> tx_operations;
+  std::string token_operation_lines;
   for (size_t n = 0; n < get_num_txes(); ++n)
   {
     const wallet::tx_construction_data &cd = get_tx(n);
     tx_operations.insert(cryptonote::transaction_prefix::type_to_string(cd.tx_type));
+
+    // show what the token operation in the extra does (token id, amount, new
+    // owner): the type name alone reads the same for a routine update and for
+    // an ownership transfer. Decoded from the bytes that get signed.
+    {
+      tools::wallet2::token_operation_details token_op;
+      std::string token_op_error;
+      if (!m_wallet->get_token_operation_details(cd, token_op, token_op_error))
+      {
+        fail_msg_writer() << tr("Refusing to sign: ") << token_op_error;
+        return false;
+      }
+      for (const auto& line : m_wallet->describe_token_operation(token_op))
+        token_operation_lines += (boost::format(tr("Transaction %lu: %s\n")) % (unsigned long)(n + 1) % line).str();
+    }
 
     std::vector<tx_extra_field> tx_extra_fields;
     bool has_encrypted_payment_id = false;
@@ -9549,6 +9565,8 @@ bool simple_wallet::accept_loaded_tx(const std::function<size_t()> get_num_txes,
   }
 
   std::string prompt_str = (boost::format(tr("Loaded %lu transactions (operation: %s), for %s, fee %s, %s, %s, with min ring size %lu, %s. %sIs this okay?")) % (unsigned long)get_num_txes() % operation_string % total_amounts_str % print_money(fee) % dest_string % change_string % (unsigned long)min_ring_size % payment_id_string % extra_message).str();
+  if (!token_operation_lines.empty())
+    prompt_str = token_operation_lines + prompt_str;
   return command_line::is_yes(input_line(prompt_str, true));
 }
 //----------------------------------------------------------------------------------------------------

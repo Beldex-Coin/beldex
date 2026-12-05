@@ -85,6 +85,7 @@ add_executable(unit_tests
   token_proofs.cpp
   token_output_index.cpp
   token_pool.cpp
+  token_cold_sign.cpp
   unbound.cpp
   uri.cpp
   varint.cpp
