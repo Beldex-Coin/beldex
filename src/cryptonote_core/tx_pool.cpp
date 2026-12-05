@@ -446,6 +446,34 @@ namespace cryptonote
         }
       }
     }
+    // Count token descriptor operations with a single O(n) parse, for token txs
+    // on every path including kept_by_block. have_duplicated_non_standard_tx does
+    // this too, but it is skipped for block-delivered txs below, which would
+    // otherwise be stored even when their input check fails (see the !inputs_okay
+    // branch). Consensus (validate_token_transaction_fees) requires exactly one
+    // operation, so a tx with any other count can never become valid and must not
+    // be stored -- otherwise its stuffed extra sits in the pool and is walked by
+    // unindex_token_ops on every eviction path.
+    if (tx.type == txtype::register_privacy_token || tx.type == txtype::mint_token ||
+        tx.type == txtype::update_token)
+    {
+      std::vector<cryptonote::tx_extra_field> extra_fields;
+      size_t token_op_count = 0;
+      if (cryptonote::parse_tx_extra(tx.extra, extra_fields))
+        for (const auto &field : extra_fields)
+          if (std::get_if<cryptonote::tx_extra_token_descriptor_operation>(&field))
+            ++token_op_count;
+      if (token_op_count != 1)
+      {
+        MERROR("Token tx " << id << " must carry exactly one token descriptor operation, found "
+            << token_op_count << ", rejecting");
+        tvc.m_verbose_error = "token transaction must carry exactly one token descriptor operation";
+        tvc.m_verifivation_failed = true;
+        tvc.m_invalid_input = true;
+        return false;
+      }
+    }
+
     std::string duplicate_reason;
     if (!opts.kept_by_block && have_duplicated_non_standard_tx(tx, hf_version, &duplicate_reason))
     {
@@ -1066,11 +1094,19 @@ namespace cryptonote
     if (!tx_carries_token_ops(tx))
       return;
 
-    cryptonote::tx_extra_token_descriptor_operation tdo{};
-    size_t op_index = 0;
-    while (cryptonote::get_token_descriptor_operation_from_tx_extra(tx.extra, tdo, op_index++))
+    // Parse tx_extra ONCE. get_token_descriptor_operation_from_tx_extra re-parses
+    // the whole extra on every call, so the old per-operation while-loop was O(n^2)
+    // in the number of fields -- a tx packed with minimal token fields could stall
+    // the pool here under lock. Iterate the parsed vector instead.
+    std::vector<cryptonote::tx_extra_field> extra_fields;
+    if (!cryptonote::parse_tx_extra(tx.extra, extra_fields))
+      return;
+    for (const auto &field : extra_fields)
     {
-      const crypto::token_id tid = cryptonote::get_or_calculate_token_id(tdo);
+      const auto *op = std::get_if<cryptonote::tx_extra_token_descriptor_operation>(&field);
+      if (!op)
+        continue;
+      const crypto::token_id tid = cryptonote::get_or_calculate_token_id(*op);
       if (tid == crypto::null_tid)
         continue;
       m_pending_token_ops.emplace(tid, txid);
@@ -1082,11 +1118,19 @@ namespace cryptonote
     if (!tx_carries_token_ops(tx))
       return;
 
-    cryptonote::tx_extra_token_descriptor_operation tdo{};
-    size_t op_index = 0;
-    while (cryptonote::get_token_descriptor_operation_from_tx_extra(tx.extra, tdo, op_index++))
+    // Parse tx_extra ONCE (same O(n^2) hazard as index_token_ops). This runs
+    // while removing a tx from the pool, including for block-delivered txs that
+    // were stored without a validated input check, so a stuffed extra must not
+    // be able to stall removal under lock.
+    std::vector<cryptonote::tx_extra_field> extra_fields;
+    if (!cryptonote::parse_tx_extra(tx.extra, extra_fields))
+      return;
+    for (const auto &field : extra_fields)
     {
-      const crypto::token_id tid = cryptonote::get_or_calculate_token_id(tdo);
+      const auto *op = std::get_if<cryptonote::tx_extra_token_descriptor_operation>(&field);
+      if (!op)
+        continue;
+      const crypto::token_id tid = cryptonote::get_or_calculate_token_id(*op);
       auto it = m_pending_token_ops.find(tid);
       if (it != m_pending_token_ops.end() && it->second == txid)
         m_pending_token_ops.erase(it);
