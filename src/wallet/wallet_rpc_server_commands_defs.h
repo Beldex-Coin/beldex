@@ -534,6 +534,23 @@ namespace tools::wallet_rpc {
       KV_MAP_SERIALIZABLE
     };
 
+    struct token_operation
+    {
+      std::string operation;            // "register_token", "mint_token", "update_token" or "burn_token"; empty when the transaction carries no token operation.
+      std::string token_id;             // Privacy token id (hex) the operation acts on.
+      uint64_t amount;                  // Initial supply (register), minted amount or burned amount, in the token's atomic units; 0 for an update.
+      std::string owner;                // Owner key (hex) of the token after this transaction (register, update); empty for mint and burn.
+      bool owner_is_this_wallet;        // True if `owner` is this wallet's main spend key. False on an update means ownership is transferred away.
+      std::string ticker;               // Ticker stated by the descriptor (register, update).
+      std::string full_name;            // Full name stated by the descriptor (register, update).
+      uint8_t decimal_point;            // Decimal point stated by the descriptor (register, update).
+      uint64_t total_max_supply;        // Maximum supply stated by the descriptor (register, update), in atomic units.
+      std::string meta_info;            // meta_info after this transaction (register, update).
+      std::list<std::string> summary;   // The same facts as text lines, as shown by the CLI signing prompt.
+
+      KV_MAP_SERIALIZABLE
+    };
+
     struct transfer_description
     {
       uint64_t amount_in;              // Native BDX amount in, in atomic units (privacy token inputs are reported in token_amounts).
@@ -548,6 +565,8 @@ namespace tools::wallet_rpc {
       uint32_t dummy_outputs;          //
       std::string extra;               // Data stored in the tx extra represented in hex.
       std::list<token_amount> token_amounts; // Per privacy token input/output totals; empty for a native-only transfer.
+      std::string tx_type;             // Transaction type, e.g. "standard", "mint_token", "update_token".
+      token_operation token_op;        // The token operation this transaction carries, decoded from its extra; `operation` is empty when there is none.
 
       KV_MAP_SERIALIZABLE
     };
@@ -1326,6 +1345,7 @@ BELDEX_RPC_DOC_INTROSPECT
     {
       std::string txid;       // Transaction ID used to find the transfer.
       uint32_t account_index; // (Optional) Index of the account to query for the transfer.
+      bool include_tokens;    // (Optional) Also return privacy-token transfers, each with token_id set. Defaults to false: BDX transfers only.
 
       KV_MAP_SERIALIZABLE
     };

@@ -193,8 +193,24 @@ namespace
   std::mutex token_display_cache_mutex;
   std::unordered_map<crypto::token_id, std::optional<token_display_info>> token_display_cache;
 
+  // Display-only token metadata. Amounts the user types are never scaled with
+  // this: they go through wallet2::parse_verified_token_amount.
   std::optional<token_display_info> get_token_display_info(tools::wallet2& wallet, const crypto::token_id& token_id)
   {
+    // The wallet's own chain-validated metadata always wins, and is checked
+    // before the cache: the cache may still hold an unverified daemon value
+    // fetched before the wallet scanned the token's registration, and must
+    // not shadow the verified one. The decimal point is committed into the
+    // token_id (get_or_calculate_token_id hashes the whole descriptor), so a
+    // value recorded from a scanned registration cannot be spoofed.
+    if (const auto validated = wallet.get_validated_token_info(token_id))
+    {
+      token_display_info info{};
+      info.decimal_point = validated->decimal_point;
+      info.ticker        = validated->ticker;
+      return info;
+    }
+
     {
       std::lock_guard lock{token_display_cache_mutex};
       auto it = token_display_cache.find(token_id);
@@ -204,20 +220,8 @@ namespace
 
     std::optional<token_display_info> result;
 
-    // Prefer the wallet's own chain-validated metadata. The decimal point
-    // is committed into the token_id (get_or_calculate_token_id hashes the whole
-    // descriptor), so a value the wallet recorded from a registration it scanned
-    // cannot be spoofed by a malicious daemon. Only when the wallet has not seen
-    // the registration do we fall back to the unauthenticated get_token_info RPC
-    // -- and in that case the decimal used to scale amounts is NOT verified.
-    if (const auto validated = wallet.get_validated_token_info(token_id))
-    {
-      token_display_info info{};
-      info.decimal_point = validated->decimal_point;
-      info.ticker        = validated->ticker;
-      result = std::move(info);
-    }
-    else
+    // The wallet has not seen the registration: fall back to the
+    // unauthenticated get_token_info RPC, for display only.
     {
       try
       {
@@ -235,7 +239,8 @@ namespace
 
         MWARNING("Token " << token_hex << " decimals came from the daemon (unverified): the wallet "
                  "has not scanned this token's registration, so a malicious node could misreport its "
-                 "decimal point. Treat typed/displayed amounts for this token with caution.");
+                 "decimal point. Displayed amounts for this token may be wrong; sending, minting and "
+                 "burning it are refused until the registration is scanned.");
       }
       catch (const std::exception&)
       {
@@ -6476,10 +6481,15 @@ bool simple_wallet::transfer_main(Transfer transfer_type, const std::vector<std:
       bool ok = false;
       if (parsed_token_id != crypto::null_tid)
       {
-        if (const auto token_info = get_token_display_info(*m_wallet, parsed_token_id))
-          ok = parse_token_amount(de.amount, local_args[i + 1], token_info->decimal_point);
-        else
-          ok = cryptonote::parse_amount(de.amount, local_args[i + 1]);
+        // Scale only by a decimal point verified against the token id; never
+        // fall back to the daemon's value or to BDX decimals.
+        std::string amount_error;
+        if (!m_wallet->parse_verified_token_amount(parsed_token_id, local_args[i + 1], de.amount, amount_error))
+        {
+          fail_msg_writer() << amount_error;
+          return false;
+        }
+        ok = true;
       }
       else
         ok = cryptonote::parse_amount(de.amount, local_args[i + 1]);
@@ -8293,16 +8303,21 @@ bool simple_wallet::mint_token(const std::vector<std::string>& args_)
   // "100" means 100 whole tokens == 100 * 10^12 atomic units. Previously this
   // used get_xtype_from_string, which treated "100" as 100 atomic units and
   // silently minted a millionth-of-a-millionth of the intended amount.
-  uint8_t decimal_point = 0;
-  if (info_res.contains("decimal_point") && info_res["decimal_point"].is_number_unsigned())
-    decimal_point = static_cast<uint8_t>(info_res["decimal_point"].get<unsigned>());
-
+  // Take the decimal point only from the wallet's chain-validated metadata
+  // (the decimal is committed into the token id), never from the daemon's
+  // get_token_info reply, which a malicious node could misreport to mis-size
+  // the mint while the confirmation below shows what was typed.
   uint64_t amount;
-  if (!parse_token_amount(amount, args[1], decimal_point))
   {
-    fail_msg_writer() << tr("Invalid amount: ") << args[1];
-    return false;
+    std::string amount_error;
+    if (!m_wallet->parse_verified_token_amount(token_id, args[1], amount, amount_error))
+    {
+      fail_msg_writer() << amount_error;
+      return false;
+    }
   }
+  // Verified above: parse_verified_token_amount only succeeds when it is known.
+  const uint8_t decimal_point = *m_wallet->get_verified_token_decimal_point(token_id);
 
   // The supply cap is on cumulative issuance: burned tokens do not restore
   // mint headroom. Fail early with a clear message instead of letting the
@@ -8434,26 +8449,24 @@ bool simple_wallet::burn_token(const std::vector<std::string>& args_)
     uint64_t amount_to_burn = 0;
     std::string formatted_amount;
     std::string ticker;
-    const auto token_info = get_token_display_info(*m_wallet, token_id);
-    if (token_info)
+    // A burn is irreversible: scale only by the verified decimal point.
     {
-      if (!parse_token_amount(amount_to_burn, args[i + 1], token_info->decimal_point) || amount_to_burn == 0)
+      std::string amount_error;
+      if (!m_wallet->parse_verified_token_amount(token_id, args[i + 1], amount_to_burn, amount_error))
+      {
+        fail_msg_writer() << amount_error;
+        return false;
+      }
+      if (amount_to_burn == 0)
       {
         fail_msg_writer() << tr("Invalid token burn amount");
         return false;
       }
-      formatted_amount = print_token_amount(amount_to_burn, token_info->decimal_point);
-      ticker = token_info->ticker;
     }
-    else if (!epee::string_tools::get_xtype_from_string(amount_to_burn, args[i + 1]) || amount_to_burn == 0)
-    {
-      fail_msg_writer() << tr("Invalid token burn amount");
-      return false;
-    }
-    else
-    {
-      formatted_amount = std::to_string(amount_to_burn);
-    }
+    // Verified above: parse_verified_token_amount only succeeds when it is known.
+    const auto token_info = m_wallet->get_validated_token_info(token_id);
+    formatted_amount = print_token_amount(amount_to_burn, token_info->decimal_point);
+    ticker = token_info->ticker;
 
     burn_requests.push_back({token_id, amount_to_burn, std::move(formatted_amount), std::move(ticker)});
   }
@@ -8478,8 +8491,8 @@ bool simple_wallet::burn_token(const std::vector<std::string>& args_)
           !cryptonote::add_token_descriptor_operation_to_tx_extra(extra, tdo),
           tools::error::wallet_internal_error,
           "Failed to encode token burn operation into tx extra");
-      LOG_PRINT_L0("Token ID: " << tools::type_to_hex(burn.token_id));
-      LOG_PRINT_L0("Amount: " << burn.amount);
+      LOG_PRINT_L2("Token ID: " << tools::type_to_hex(burn.token_id));
+      LOG_PRINT_L2("Amount: " << burn.amount);
     }
     LOG_PRINT_L0("Extra size: " << extra.size());
 
@@ -9323,10 +9336,26 @@ bool simple_wallet::accept_loaded_tx(const std::function<size_t()> get_num_txes,
   // surface the transaction type/operation so a mint, burn or ownership
   // transfer cannot be presented to the signer as a plain fee-only transfer.
   std::set<std::string> tx_operations;
+  std::string token_operation_lines;
   for (size_t n = 0; n < get_num_txes(); ++n)
   {
     const wallet::tx_construction_data &cd = get_tx(n);
     tx_operations.insert(cryptonote::transaction_prefix::type_to_string(cd.tx_type));
+
+    // show what the token operation in the extra does (token id, amount, new
+    // owner): the type name alone reads the same for a routine update and for
+    // an ownership transfer. Decoded from the bytes that get signed.
+    {
+      tools::wallet2::token_operation_details token_op;
+      std::string token_op_error;
+      if (!m_wallet->get_token_operation_details(cd, token_op, token_op_error))
+      {
+        fail_msg_writer() << tr("Refusing to sign: ") << token_op_error;
+        return false;
+      }
+      for (const auto& line : m_wallet->describe_token_operation(token_op))
+        token_operation_lines += (boost::format(tr("Transaction %lu: %s\n")) % (unsigned long)(n + 1) % line).str();
+    }
 
     std::vector<tx_extra_field> tx_extra_fields;
     bool has_encrypted_payment_id = false;
@@ -9536,6 +9565,8 @@ bool simple_wallet::accept_loaded_tx(const std::function<size_t()> get_num_txes,
   }
 
   std::string prompt_str = (boost::format(tr("Loaded %lu transactions (operation: %s), for %s, fee %s, %s, %s, with min ring size %lu, %s. %sIs this okay?")) % (unsigned long)get_num_txes() % operation_string % total_amounts_str % print_money(fee) % dest_string % change_string % (unsigned long)min_ring_size % payment_id_string % extra_message).str();
+  if (!token_operation_lines.empty())
+    prompt_str = token_operation_lines + prompt_str;
   return command_line::is_yes(input_line(prompt_str, true));
 }
 //----------------------------------------------------------------------------------------------------

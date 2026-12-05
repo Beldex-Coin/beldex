@@ -1486,6 +1486,40 @@ namespace tools
         res.desc.push_back({0, 0, std::numeric_limits<uint32_t>::max(), 0, {}, "", 0, "", 0, 0, ""});
         wallet_rpc::DESCRIBE_TRANSFER::transfer_description &desc = res.desc.back();
 
+        // what the token operation in the extra does, decoded from the bytes
+        // that get signed, so a caller can show the token id, amount and new
+        // owner before it calls sign_transfer.
+        desc.tx_type = cryptonote::transaction_prefix::type_to_string(cd.tx_type);
+        {
+          tools::wallet2::token_operation_details token_op;
+          std::string token_op_error;
+          if (!m_wallet->get_token_operation_details(cd, token_op, token_op_error))
+            throw wallet_rpc_error{error_code::BAD_UNSIGNED_TX_DATA, "Refusing to describe transfer: " + token_op_error};
+          if (token_op.present)
+          {
+            using op_type = cryptonote::token_descriptor_operation_type;
+            auto& out = desc.token_op;
+            out.operation = token_op.type == op_type::register_token ? "register_token"
+                          : token_op.type == op_type::mint_token     ? "mint_token"
+                          : token_op.type == op_type::update_token   ? "update_token"
+                          :                                            "burn_token";
+            out.token_id = tools::type_to_hex(token_op.token_id);
+            out.amount = token_op.has_amount ? token_op.amount : 0;
+            if (token_op.has_descriptor)
+            {
+              out.owner = tools::type_to_hex(token_op.descriptor.owner);
+              out.owner_is_this_wallet = token_op.owner_is_this_wallet;
+              out.ticker = token_op.descriptor.ticker;
+              out.full_name = token_op.descriptor.full_name;
+              out.decimal_point = token_op.descriptor.decimal_point;
+              out.total_max_supply = token_op.descriptor.total_max_supply;
+              out.meta_info = token_op.descriptor.meta_info;
+            }
+            for (auto& line : m_wallet->describe_token_operation(token_op))
+              out.summary.push_back(std::move(line));
+          }
+        }
+
         std::vector<cryptonote::tx_extra_field> tx_extra_fields;
         bool has_encrypted_payment_id = false;
         crypto::hash8 payment_id8 = crypto::null_hash8;
@@ -2524,11 +2558,26 @@ namespace tools
       }
     }
 
+    // a token transfer's amount is in token units, not BDX. Callers that
+    // credit `amount` as BDX must never see one unless they asked for it, the
+    // same default get_transfers uses. This also keeps a token entry out of
+    // the single `transfer` field, which is the first entry of the list.
+    bool tokens_hidden = false;
+    if (!req.include_tokens)
+    {
+      const size_t before = res.transfers.size();
+      res.transfers.remove_if([](const wallet::transfer_view& t) { return !t.token_id.empty(); });
+      tokens_hidden = res.transfers.size() != before;
+    }
+
     if (!res.transfers.empty())
     {
       res.transfer = res.transfers.front(); // backward compat
       return res;
     }
+
+    if (tokens_hidden)
+      throw wallet_rpc_error{error_code::WRONG_TXID, "Transaction has only privacy-token transfers; set include_tokens to see them."};
 
     throw wallet_rpc_error{error_code::WRONG_TXID, "Transaction not found."};
   }
