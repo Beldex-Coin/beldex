@@ -2524,11 +2524,26 @@ namespace tools
       }
     }
 
+    // a token transfer's amount is in token units, not BDX. Callers that
+    // credit `amount` as BDX must never see one unless they asked for it, the
+    // same default get_transfers uses. This also keeps a token entry out of
+    // the single `transfer` field, which is the first entry of the list.
+    bool tokens_hidden = false;
+    if (!req.include_tokens)
+    {
+      const size_t before = res.transfers.size();
+      res.transfers.remove_if([](const wallet::transfer_view& t) { return !t.token_id.empty(); });
+      tokens_hidden = res.transfers.size() != before;
+    }
+
     if (!res.transfers.empty())
     {
       res.transfer = res.transfers.front(); // backward compat
       return res;
     }
+
+    if (tokens_hidden)
+      throw wallet_rpc_error{error_code::WRONG_TXID, "Transaction has only privacy-token transfers; set include_tokens to see them."};
 
     throw wallet_rpc_error{error_code::WRONG_TXID, "Transaction not found."};
   }

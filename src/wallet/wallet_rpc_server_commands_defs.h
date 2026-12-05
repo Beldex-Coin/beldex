@@ -1326,6 +1326,7 @@ BELDEX_RPC_DOC_INTROSPECT
     {
       std::string txid;       // Transaction ID used to find the transfer.
       uint32_t account_index; // (Optional) Index of the account to query for the transfer.
+      bool include_tokens;    // (Optional) Also return privacy-token transfers, each with token_id set. Defaults to false: BDX transfers only.
 
       KV_MAP_SERIALIZABLE
     };
