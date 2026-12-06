@@ -190,10 +190,10 @@ namespace cryptonote
   // (stake, BNS, coin burn, ...) has type-specific rules written for native outputs only.
   bool tx_has_misplaced_privacy_token_content(const transaction& tx);
   bool is_out_to_acc(const account_keys& acc, const txout_to_key& out_key, const crypto::public_key& tx_pub_key, const std::vector<crypto::public_key>& additional_tx_public_keys, size_t output_index);
-  // Overload for privacy token outputs (HF21+): checks stealth_address match.
+  // Overload for privacy token outputs (HF22+): checks stealth_address match.
   bool is_out_to_acc(const account_keys& acc, const tx_out_zyphora& zout, const crypto::public_key& tx_pub_key, size_t output_index);
 
-  // HF21: domain-separated scalar derivation for zyphora output fields.
+  // HF22: domain-separated scalar derivation for zyphora output fields.
   // Produces a deterministic scalar from a shared key_derivation + output_index + domain tag.
   // domain: "token_blind" → token ID blinding scalar r (T = token_id + r*X)
   //         "amount_mask" → Pedersen mask          (C = amount*T + mask*G, T = blinded_token_id)
@@ -202,7 +202,7 @@ namespace cryptonote
                                           size_t output_index,
                                           const char* domain);
 
-  // HF21: decode a tx_out_zyphora received by acc.
+  // HF22: decode a tx_out_zyphora received by acc.
   // Returns false if the output does not belong to acc.
   // On success fills: amount, token_id, amount_mask, token_blinding_mask.
   bool decode_zyphora_output(const account_keys& acc,
@@ -249,7 +249,7 @@ namespace cryptonote
   bool parse_and_validate_block_from_blob(const std::string_view b_blob, block& b, crypto::hash &block_hash);
   bool get_inputs_money_amount(const transaction& tx, uint64_t& money);
   uint64_t get_outs_money_amount(const transaction& tx);
-  // Key image of any spending input (txin_to_key or, HF21+, txin_zy_input).
+  // Key image of any spending input (txin_to_key or, HF22+, txin_zy_input).
   // Throws if `in` is neither (txin_gen/txin_to_script/txin_to_scripthash
   // never appear in a spending tx's vin).
   const crypto::key_image& get_input_key_image(const txin_v& in);
@@ -273,7 +273,7 @@ namespace cryptonote
   // insignificant trailing 0s by default (unlike the above) but can be overridden to not do that.
   std::string format_money(uint64_t amount, bool strip_zeros = true);
 
-  // HF21: formatting amounts with a specific decimal_point
+  // HF22: formatting amounts with a specific decimal_point
   std::string print_token_amount(uint64_t amount, uint8_t decimal_point, bool strip_zeros = true);
   bool parse_token_amount(uint64_t& amount, std::string_view str_amount, uint8_t decimal_point);
 

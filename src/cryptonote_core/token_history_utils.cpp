@@ -23,7 +23,7 @@ namespace cryptonote
 
 namespace
 {
-// ── HF21: verify the token amount-commitment binding proof ──────────────────
+// ── HF22: verify the token amount-commitment binding proof ──────────────────
 // Confirms the TDO's amount_commitment encodes exactly `declared_amount` with
 // the token_id as the G,X-independent base, i.e.
 //   A = C - declared_amount·token_id = sum_masks·G + secret_x_mint·X
@@ -738,7 +738,7 @@ bool validate_tx_token_operations_against_db(
     if (inserted && !load_token_state(db, token_id, it->second, reason))
       return false;
 
-    // ── HF21: amount-commitment binding (register + mint + burn) ─────────────
+    // ── HF22: amount-commitment binding (register + mint + burn) ─────────────
     // Cryptographically ties the publicly-declared amount to the commitment in
     // the TDO. For register/mint this prevents hidden inflation; for burn it
     // provides the commitment consumed by the PT balance proof's burn equation.

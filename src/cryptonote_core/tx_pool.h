@@ -387,7 +387,7 @@ namespace cryptonote
      * @param expected_reward return-by-reference the total reward awarded to the block producer finding this block, including transaction fees and, if applicable, a large block reward penalty.
      * @param version hard fork version to use for consensus rules
      * @param registration_governance_fee return-by-reference sum of REGISTRATION_FEE_GOVERNANCE_AMOUNT over the
-     * included register_privacy_token txs (HF21) -- feeds beldex_miner_tx_context::registration_governance_fee.
+     * included register_privacy_token txs (HF22) -- feeds beldex_miner_tx_context::registration_governance_fee.
      * @param exclude_token_registrations skip every register_privacy_token candidate, so
      * registration_governance_fee is guaranteed to come back 0. Last-resort escape hatch for
      * create_block_template_internal: a block WITHOUT the registrations is always preferable to

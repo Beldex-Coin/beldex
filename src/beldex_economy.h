@@ -186,7 +186,7 @@ constexpr bool registration_collateral_unlock_height_valid(uint64_t unlock_heigh
          unlock_height <= registration_collateral_max_unlock_height(chain_height);
 }
 // Token operation surcharges in atomic BDX, in addition to the ordinary
-// network fee. These preserve the existing HF21 amounts. Changing the amounts
+// network fee. These preserve the existing HF22 amounts. Changing the amounts
 // after activation requires a new hardfork branch, not a database migration.
 inline constexpr uint64_t REGISTRATION_FEE_BURN_AMOUNT       = 500 * beldex::COIN;
 inline constexpr uint64_t REGISTRATION_FEE_GOVERNANCE_AMOUNT = 500 * beldex::COIN;

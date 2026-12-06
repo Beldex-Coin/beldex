@@ -644,7 +644,7 @@ namespace cryptonote
       return false;
     }
 
-    // HF21: multiple distinct privacy tokens (plus native BDX) are allowed
+    // HF22: multiple distinct privacy tokens (plus native BDX) are allowed
     // in one tx. The zy_balance_proof stays sound because the residual commitment
     // P = sum_in_C - sum_out_C expands to
     //   Σ_token token_id_a*(Σin_a - Σout_a)  +  secret_x*X  +  mask_delta*G,
@@ -798,7 +798,7 @@ namespace cryptonote
     };
     std::vector<input_generation_context_data> in_contexts;
 
-    // HF21: data needed to generate each zyphora input's ZY_sig, deferred
+    // HF22: data needed to generate each zyphora input's ZY_sig, deferred
     // until the tx prefix hash is known (the ring signature message). Sized
     // and indexed in parallel with sources/tx.vin/in_contexts so it survives
     // the input-sorting permutation below unchanged.
@@ -993,7 +993,7 @@ namespace cryptonote
     //fill outputs
     size_t output_index = 0;
 
-    // HF21: per-output blinding data for zyphora outputs, needed later to
+    // HF22: per-output blinding data for zyphora outputs, needed later to
     // generate each output's token surjection proof (BGE). Indexed in parallel
     // with destinations/tx.vout (1:1, in order -- no extra outputs are added
     // after this loop).
@@ -1062,7 +1062,7 @@ namespace cryptonote
       if (dst_entr.is_zyphora())
       {
         MTRACE("Constructing privacy token output");
-        // ── HF21: privacy token output ──────────────────────────────────
+        // ── HF22: privacy token output ──────────────────────────────────
         // stealth_address is already out_eph_public_key (derived above)
         tx_out_zyphora zout;
         zout.stealth_address = out_eph_public_key;
@@ -1149,7 +1149,7 @@ namespace cryptonote
 
     remove_field_from_tx_extra<tx_extra_additional_pub_keys>(tx.extra);
 
-    // ── HF21: token amount-commitment binding (deploy + mint + burn) ─────────
+    // ── HF22: token amount-commitment binding (deploy + mint + burn) ─────────
     // Bind the publicly-declared token amount to a Pedersen commitment carried
     // in the TDO. C is set to literally equal the sum of the actual minted
     // zyphora outputs' real commitments (each built as amount*T_j + mask*G,
@@ -1403,7 +1403,7 @@ namespace cryptonote
           uint64_t amount_in = 0, amount_out = 0;
           rct::ctkeyV inSk;
           inSk.reserve(sources.size());
-          // HF21: zyphora sources are excluded from the native genRctSimple
+          // HF22: zyphora sources are excluded from the native genRctSimple
           // arrays below -- they're proven by their own ZY_sig instead, and
           // their amounts are token-denominated, not BDX. native_source_indices
           // maps a "native-only" position back to its real sources/tx.vin index.
@@ -1493,7 +1493,7 @@ namespace cryptonote
               }
           }
 
-          // ── HF21: open the registration collateral output to consensus ──────
+          // ── HF22: open the registration collateral output to consensus ──────
           // A register_privacy_token tx locks a native collateral output instead
           // of burning anything, but its amount is hidden in a Pedersen
           // commitment that a validator cannot open. Publish the amount together
@@ -1546,12 +1546,12 @@ namespace cryptonote
           crypto::hash tx_prefix_hash;
           get_transaction_prefix_hash(tx, tx_prefix_hash, hwdev);
 
-          // HF21: the native RingCT signature must be generated here, before
+          // HF22: the native RingCT signature must be generated here, before
           // the token-proof binding message below -- that message is hashed
           // from the *finalized* tx.rct_signatures (to match what
           // rct::verTokenProofs recomputes on the consensus side), so
           // tx.rct_signatures can't still be its default-constructed (empty
-          // mixRing) state when get_hf21_token_proof_message runs.
+          // mixRing) state when get_hf22_token_proof_message runs.
           rct::ctkeyV outSk;
           if (use_simple_rct) {
               LOG_PRINT_L2("genRctSimple");
@@ -1569,7 +1569,7 @@ namespace cryptonote
 
           }
 
-          // ── HF21: pseudo-output masks stay fresh random scalars ─────────────
+          // ── HF22: pseudo-output masks stay fresh random scalars ─────────────
           // The G-component of the balance residual (sum of pseudo-out masks
           // minus sum of zy output masks) is deliberately NOT forced to zero.
           // Output masks are derivation-bound (the recipient recomputes them
@@ -1582,7 +1582,7 @@ namespace cryptonote
           // carried as the G-leg secret of the linear-composition balance
           // proof below.
 
-          // HF21: shared binding message for ZY_sig and token surjection
+          // HF22: shared binding message for ZY_sig and token surjection
           // proofs. Must match rct::verTokenProofs on the consensus side
           // bit-for-bit -- it recomputes this same value from the finalized
           // tx (vin/vout/rct_signatures) plus each input's resolved ring,
@@ -1595,11 +1595,11 @@ namespace cryptonote
             for (const auto& oe : sources[i].outputs)
               input_rings[i].push_back(oe.second);
           }
-          const rct::key token_proof_message = rct::get_hf21_token_proof_message(tx, input_rings, hwdev);
+          const rct::key token_proof_message = rct::get_hf22_token_proof_message(tx, input_rings, hwdev);
 
           if (!zero_secret_key)
           {
-            // ── HF21: ZY_sig generation for zyphora inputs ──────────────────────
+            // ── HF22: ZY_sig generation for zyphora inputs ──────────────────────
             // Deferred until now since the ring signature message depends on
             // the finalized tx. zy_pending is index-aligned with the final
           // tx.vin order, so the resulting ZY_sigs come out in the same
@@ -1619,7 +1619,7 @@ namespace cryptonote
             tx.zy_sig.push_back(std::move(zy_sig));
           }
 
-          // ── HF21: token surjection proof (BGE) for zyphora outputs ─────────
+          // ── HF22: token surjection proof (BGE) for zyphora outputs ─────────
           // Proves each zyphora output's blinded_token_id is a valid blinding
           // of one of the tx's legitimate token sources, without revealing which
           // one -- this is what stops a tx from "minting" an arbitrary token.
@@ -1728,7 +1728,7 @@ namespace cryptonote
             }
           }
 
-          // ── HF21: token balance proof (conservation/burn statement) ─────────
+          // ── HF22: token balance proof (conservation/burn statement) ─────────
           // Proves sum(input amount commitments) - sum(output amount
           // commitments) opens to a zero amount, i.e. nothing was minted or
           // destroyed by this spend. Required by verTokenProofs whenever the
@@ -1813,7 +1813,7 @@ namespace cryptonote
             }
           }
 
-          // ── HF21: token outputs range proof (overflow/inflation guard) ──────
+          // ── HF22: token outputs range proof (overflow/inflation guard) ──────
           // Without this, a malicious sender could encode an output amount at
           // or past 2^64 (wrapping mod the curve order) -- the balance proof
           // above only checks conservation, not range, so it can't catch this
@@ -1866,7 +1866,7 @@ namespace cryptonote
             }
           }
 
-          // ── HF21: token amount-commitment proof (deploy + mint + burn) ──────
+          // ── HF22: token amount-commitment proof (deploy + mint + burn) ──────
           // Proves the TDO's amount_commitment encodes exactly the declared
           // amount with the token_id as the G,X-independent base:
           //   A = C - declared_amount*token_id = sum_masks*G + secret_x_mint*X
@@ -1887,7 +1887,7 @@ namespace cryptonote
                   << " tx");
           }
 
-          // ── HF21: token ownership proof (register + mint + update) ──────────
+          // ── HF22: token ownership proof (register + mint + update) ──────────
           // Schnorr signature with the owner spend key over the tx prefix hash,
           // verified on-chain against descriptor.owner. For mint/update it
           // proves the owner authorized the emission/change (mint has no token

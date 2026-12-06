@@ -3491,7 +3491,7 @@ Pending or Failed: "failed"|"pending",  "out", Lock, Checkpointed, Time, Amount*
                            tr(USAGE_COIN_BURN),
                            tr(tools::wallet_rpc::COIN_BURN::description));
 
-  // HF21: privacy token commands
+  // HF22: privacy token commands
   m_cmd_binder.set_handler("register_privacy_token",
                            [this](const auto& x) { return register_privacy_token(x); },
                            tr(USAGE_REGISTER_PRIVACY_TOKEN),
@@ -5491,7 +5491,7 @@ bool simple_wallet::show_balance_unlocked(bool detailed)
   success_msg_writer() << tr("Balance: ") << print_money(m_wallet->balance(m_current_subaddress_account, false)) << ", "
     << tr("unlocked balance: ") << print_money(unlocked_balance) << unlock_time_message << extra;
 
-  // HF21: show per-token balances
+  // HF22: show per-token balances
   {
     const auto token_bals = m_wallet->token_balances(m_current_subaddress_account, false);
     const auto token_unlocked_bals = m_wallet->token_balances(m_current_subaddress_account, true);

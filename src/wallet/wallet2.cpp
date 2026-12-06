@@ -284,7 +284,7 @@ namespace {
     return outputs;
   }
 
-  // Counts the HF21 privacy-token inputs and outputs a candidate tx will
+  // Counts the HF22 privacy-token inputs and outputs a candidate tx will
   // carry, for the token-aware part of the size/weight estimate. Token
   // outputs include one change output per distinct token spent, since
   // transfer_selected_rct adds a token change output for every token with
@@ -841,7 +841,7 @@ size_t estimate_rct_tx_size(int n_inputs, int mixin, int n_outputs, size_t extra
   // txnFee
   size += 4;
 
-  // HF21 privacy-token (zyphora) extras that the generic estimate above does
+  // HF22 privacy-token (zyphora) extras that the generic estimate above does
   // not know about.
   //
   // A zyphora input is signed by a ZY_sig instead of a regular CLSAG:
@@ -2067,7 +2067,7 @@ void wallet2::check_acc_out_precomp_once(const tx_out &o, const crypto::key_deri
     already_seen = true;
 }
 //----------------------------------------------------------------------------------------------------
-// HF21: in a mixed tx (native + tx_out_zyphora outputs), the native rct
+// HF22: in a mixed tx (native + tx_out_zyphora outputs), the native rct
 // ecdhInfo/outPk arrays are COMPACTED to non-zyphora outputs, so a native
 // output's slot in those arrays (rct_index) differs from its position in
 // tx.vout (vout_index). The amount-encryption key, however, is derived by the
@@ -2131,7 +2131,7 @@ void wallet2::scan_output(const cryptonote::transaction &tx, bool miner_tx, cons
     }
   }
 
-  // ── HF21: privacy token output path ─────────────────────────────────
+  // ── HF22: privacy token output path ─────────────────────────────────
   if (std::holds_alternative<cryptonote::tx_out_zyphora>(tx.vout[vout_index].target))
   {
     const auto& zout = var::get<cryptonote::tx_out_zyphora>(tx.vout[vout_index].target);
@@ -2208,7 +2208,7 @@ void wallet2::scan_output(const cryptonote::transaction &tx, bool miner_tx, cons
   THROW_WALLET_EXCEPTION_IF(std::find(outs.begin(), outs.end(), vout_index) != outs.end(), error::wallet_internal_error, "Same output cannot be added twice");
   if (tx_scan_info.money_transfered == 0 && !miner_tx)
   {
-    // HF21: native rct ecdhInfo/outPk are compacted to non-zyphora outputs
+    // HF22: native rct ecdhInfo/outPk are compacted to non-zyphora outputs
     // (tx_out_zyphora carry their own commitment), so decodeRct must be
     // indexed by the native-output position, not the vout index.
     size_t rct_index = 0;
@@ -2581,7 +2581,7 @@ void wallet2::process_new_transaction(const crypto::hash &txid, const cryptonote
               expand_subaddresses(tx_scan_info[o].received->index);
             if (std::holds_alternative<cryptonote::tx_out_zyphora>(tx.vout[o].target))
             {
-              // HF21 privacy token output
+              // HF22 privacy token output
               td.m_mask       = tx_scan_info[o].mask;
               td.m_rct        = true;
               td.m_token_id   = tx_scan_info[o].token_id;
@@ -2638,7 +2638,7 @@ void wallet2::process_new_transaction(const crypto::hash &txid, const cryptonote
                                   error::wallet_internal_error,
                                   "Sanity check failed: An output replacing a unmined flash output must not be from the pool.");
 
-        // HF21: the sender fully controls the one-time output key, and
+        // HF22: the sender fully controls the one-time output key, and
         // consensus does not reject duplicates, so the same key can appear
         // once as a native BDX output and again as a token output. Amounts
         // of different assets are incomparable, and the keep/replace logic
@@ -3019,7 +3019,7 @@ void wallet2::process_new_transaction(const crypto::hash &txid, const cryptonote
       ++i;
   }
 
-  // HF21: Also suppress token change outputs sent back to the spending account.
+  // HF22: Also suppress token change outputs sent back to the spending account.
   // Token amounts are in different units so we don't add them to sub_change;
   // instead we track them separately so the consistency check stays valid.
   uint64_t token_sub_change = 0;
@@ -3446,7 +3446,7 @@ void wallet2::process_parsed_blocks(uint64_t start_height, const std::vector<cry
 
       // Determine the pubkey for ownership check.
       // txout_to_key  → use .key (BDX)
-      // tx_out_zyphora → use .stealth_address (HF21 privacy token)
+      // tx_out_zyphora → use .stealth_address (HF22 privacy token)
       // Other types (txout_to_script etc.) → skip
       const crypto::public_key *key_ptr = nullptr;
       if (std::holds_alternative<cryptonote::txout_to_key>(o.target))
@@ -7214,7 +7214,7 @@ uint64_t wallet2::unlocked_balance_all(bool strict, uint64_t *blocks_to_unlock, 
   return r;
 }
 //----------------------------------------------------------------------------------------------------
-// HF21: returns total unspent balance grouped by token_id for the given account
+// HF22: returns total unspent balance grouped by token_id for the given account
 std::unordered_map<crypto::token_id, uint64_t>
 wallet2::token_balances(uint32_t subaddr_index_major, bool strict) const
 {
@@ -11400,7 +11400,7 @@ void wallet2::get_outs(std::vector<std::vector<tools::wallet2::get_outs_entry>> 
       outs.push_back(std::vector<get_outs_entry>());
       outs.back().reserve(fake_outputs_count + 1);
 
-      // HF21: For ZY outputs the commitment is C = amount*T + mask*G
+      // HF22: For ZY outputs the commitment is C = amount*T + mask*G
       // (T = blinded_token_id), stored directly in amount_commitment. For BDX
       // use the standard formula.
       const rct::key mask = td.is_zyphora()
@@ -11521,7 +11521,7 @@ void wallet2::get_outs(std::vector<std::vector<tools::wallet2::get_outs_entry>> 
     {
       const transfer_details &td = m_transfers[idx];
       std::vector<get_outs_entry> v;
-      // HF21: ZY outputs use stored amount_commitment; BDX uses standard formula.
+      // HF22: ZY outputs use stored amount_commitment; BDX uses standard formula.
       const rct::key mask = td.is_zyphora()
           ? rct::pk2rct(var::get<cryptonote::tx_out_zyphora>(
                 td.m_tx.vout[td.m_internal_output_index].target).amount_commitment)
@@ -12729,7 +12729,7 @@ bool wallet2::light_wallet_key_image_is_ours(const crypto::key_image& key_image,
 // This system allows for sending (almost) the entire balance, since it does
 // not generate spurious change in all txes, thus decreasing the instantaneous
 // usable balance.
-// ── HF21: create_privacy_token_registration_tx ─────────────────────────────────────────────
+// ── HF22: create_privacy_token_registration_tx ─────────────────────────────────────────────
 // Build a register_privacy_token or mint_token transaction.
 // Pads ZY destinations with self-sends to own subaddress[0] to reach
 // MIN_TOKEN_MINT_OUTPUTS, satisfying the blockchain fan-out rule and
@@ -15513,7 +15513,7 @@ void wallet2::check_tx_key_helper(const cryptonote::transaction &tx, const crypt
 {
   received = 0;
 
-  // HF21: tx_out_zyphora outputs are not present in the native rct
+  // HF22: tx_out_zyphora outputs are not present in the native rct
   // ecdhInfo/outPk arrays (they carry their own commitment). Those arrays are
   // compacted to native (txout_to_key) outputs, so index them by the
   // native-output position, not the vout position n. (mirrors expand_transaction_1)
@@ -16149,7 +16149,7 @@ bool wallet2::check_reserve_proof(const cryptonote::account_public_address &addr
       // decode rct
       crypto::secret_key shared_secret;
       crypto::derivation_to_scalar(derivation, proof.index_in_tx, shared_secret);
-      // HF21: native rct ecdhInfo is compacted to non-zyphora outputs; index
+      // HF22: native rct ecdhInfo is compacted to non-zyphora outputs; index
       // it by the native-output position, not the vout index.
       size_t rct_index = 0;
       for (size_t k = 0; k < proof.index_in_tx; ++k)
@@ -16871,7 +16871,7 @@ uint64_t wallet2::import_key_images(const std::vector<std::pair<crypto::key_imag
         THROW_WALLET_EXCEPTION_IF(!r, error::wallet_internal_error, "Failed to generate key derivation");
       }
       size_t output_index = 0;
-      // HF21: native rct arrays are compacted to non-zyphora outputs; track a
+      // HF22: native rct arrays are compacted to non-zyphora outputs; track a
       // separate index for decodeRct (advances only for native outputs).
       size_t rct_index = 0;
       bool miner_tx = cryptonote::is_coinbase(spent_tx);
@@ -16962,7 +16962,7 @@ uint64_t wallet2::import_key_images(const std::vector<std::pair<crypto::key_imag
       // create outgoing payment
       process_outgoing(*spent_txid, spent_tx, e["block_height"].get<uint64_t>(), e["block_timestamp"].get<uint64_t>(), tx_money_spent_in_ins, tx_money_got_in_outs, subaddr_account, subaddr_indices);
 
-      // HF21: If this transaction spent privacy tokens, deduce the amount
+      // HF22: If this transaction spent privacy tokens, deduce the amount
       // sent to others (spent - change) and populate a fake destination entry
       // so the wallet correctly tracks the token transfer amount.
       if (!token_spent.empty())

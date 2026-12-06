@@ -2087,7 +2087,7 @@ end:
       }
 
       // NOTE: the transaction has to be fetched and parsed BEFORE the block reward is
-      // computed: from HF21 a register_privacy_token tx diverts part of the block's miner fee
+      // computed: from HF22 a register_privacy_token tx diverts part of the block's miner fee
       // to governance, so the reward calculation is wrong unless we already know whether this
       // candidate is one.
       cryptonote::blobdata txblob = m_blockchain.get_txpool_tx_blob(sorted_it.second);

@@ -122,7 +122,7 @@ namespace cryptonote
     uint64_t                 height;
     uint64_t                 fee;
     uint64_t                 batched_governance;   // Optional: 0 hardfork v10, then must be calculated using blockchain::calc_batched_governance_reward
-    uint64_t                 registration_governance_fee = 0; // HF21: see beldex_miner_tx_context::registration_governance_fee
+    uint64_t                 registration_governance_fee = 0; // HF22: see beldex_miner_tx_context::registration_governance_fee
     std::vector<master_nodes::payout_entry> block_leader_payouts = {master_nodes::null_payout_entry};
   };
 
@@ -147,7 +147,7 @@ namespace cryptonote
     rct::key mask;                      //ringct amount mask
     rct::multisig_kLRki multisig_kLRki; //multisig info
 
-    // Privacy token (HF21+). null_tid = native BDX input (txin_to_key).
+    // Privacy token (HF22+). null_tid = native BDX input (txin_to_key).
     crypto::token_id token_id = crypto::null_tid;
     rct::key token_mask = rct::zero();  // real output's token-id blinding mask (transfer_details::m_token_mask)
     // Blinded token ids of the ring, parallel to `outputs` (same index correspondence).
@@ -184,7 +184,7 @@ namespace cryptonote
     account_public_address addr;        // Destination Address
     bool is_subaddress;
     bool is_integrated;
-    // Privacy token (HF21+). null_pkey = native BDX output (txout_to_key).
+    // Privacy token (HF22+). null_pkey = native BDX output (txout_to_key).
     crypto::token_id token_id = crypto::null_tid;
     uint64_t unlock_time = 0;
 

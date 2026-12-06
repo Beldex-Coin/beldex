@@ -195,7 +195,7 @@ private:
     wallet::pay_type type;
     uint64_t amount;
     uint64_t unlock_time;
-    // HF21: null_tid = native BDX output
+    // HF22: null_tid = native BDX output
     crypto::token_id token_id = crypto::null_tid;
   };
 
@@ -347,7 +347,7 @@ private:
       uint64_t unlock_time;
       bool error;
       std::optional<cryptonote::subaddress_receive_info> received;
-      // HF21: privacy token fields (null = native BDX)
+      // HF22: privacy token fields (null = native BDX)
       crypto::token_id  token_id         = crypto::null_tid;
       rct::key           token_mask      = rct::zero();
 
@@ -366,7 +366,7 @@ private:
       cryptonote::subaddress_index m_subaddr_index;
       bool m_unmined_flash;
       bool m_was_flash;
-      // HF21: token ID for privacy token outputs; null = native BDX
+      // HF22: token ID for privacy token outputs; null = native BDX
       crypto::token_id m_token_id = crypto::null_tid;
 
       bool is_coinbase() const { return ((m_type == wallet::pay_type::miner) || (m_type == wallet::pay_type::master_node) || (m_type == wallet::pay_type::governance)); }
@@ -983,7 +983,7 @@ private:
     uint64_t balance_all(bool strict) const;
     uint64_t unlocked_balance_all(bool strict, uint64_t *blocks_to_unlock = NULL, uint64_t *time_to_unlock = NULL) const;
 
-    // HF21: per-token balances — maps token_id → total amount held in unspent ZY outputs
+    // HF22: per-token balances — maps token_id → total amount held in unspent ZY outputs
     std::unordered_map<crypto::token_id, uint64_t> token_balances(uint32_t subaddr_index_major, bool strict) const;
     void transfer_selected_rct(std::vector<cryptonote::tx_destination_entry> dsts, const std::vector<size_t>& selected_transfers, size_t fake_outputs_count,
       std::vector<std::vector<tools::wallet2::get_outs_entry>> &outs,
@@ -1011,7 +1011,7 @@ private:
     bool parse_tx_from_str(std::string_view signed_tx_st, std::vector<pending_tx> &ptx, std::function<bool(const signed_tx_set &)> accept_func);
     std::vector<pending_tx> create_transactions_2(std::vector<cryptonote::tx_destination_entry> dsts, const size_t fake_outs_count, const uint64_t unlock_time, uint32_t priority, const std::vector<uint8_t>& extra_base, uint32_t subaddr_account, std::set<uint32_t> subaddr_indices, cryptonote::beldex_construct_tx_params &tx_params, const unique_index_container& subtract_fee_from_outputs = {});     // pass subaddr_indices by value on purpose
 
-    // HF21: build a register_privacy_token or mint_token transaction.
+    // HF22: build a register_privacy_token or mint_token transaction.
     // Automatically pads ZY destinations with self-sends to reach
     // MIN_TOKEN_MINT_OUTPUTS so the blockchain fan-out rule passes.
     std::vector<pending_tx> create_privacy_token_registration_tx(

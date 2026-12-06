@@ -1118,7 +1118,7 @@ namespace cryptonote
   {
     for(const auto& in: tx.vin)
     {
-      // Privacy token input (HF21+): proven via its own ZY_sig/token
+      // Privacy token input (HF22+): proven via its own ZY_sig/token
       // proofs rather than a plaintext amount, so it's exempt from the
       // legacy txin_to_key-only restriction here.
       if (std::holds_alternative<txin_zy_input>(in))
@@ -1148,7 +1148,7 @@ namespace cryptonote
     {
       if (std::holds_alternative<tx_out_zyphora>(out.target))
       {
-        // Privacy token output (HF21+): stealth_address must be a valid key.
+        // Privacy token output (HF22+): stealth_address must be a valid key.
         const auto& zout = var::get<tx_out_zyphora>(out.target);
         CHECK_AND_ASSERT_MES(check_key(zout.stealth_address), false,
           "invalid stealth_address in tx_out_zyphora, tx id=" << get_transaction_hash(tx));
@@ -1299,7 +1299,7 @@ namespace cryptonote
     return expected == zout.stealth_address;
   }
 
-  // ── HF21 helpers ─────────────────────────────────────────────────────────
+  // ── HF22 helpers ─────────────────────────────────────────────────────────
 
   rct::key zyphora_derivation_to_scalar(const crypto::key_derivation& derivation,
                                           size_t output_index,
@@ -1629,7 +1629,7 @@ namespace cryptonote
     else
     {
       serialization::binary_string_archiver ba;
-      // HF21: the native rct CLSAGs/pseudoOuts arrays are sized to the
+      // HF22: the native rct CLSAGs/pseudoOuts arrays are sized to the
       // non-zyphora input count and bulletproofs to the non-zyphora output
       // count -- zyphora in/outs are proven via token_proofs, not the native
       // rct arrays. These counts must match transaction::serialize_value
@@ -1655,7 +1655,7 @@ namespace cryptonote
       try {
         const_cast<transaction&>(t).rct_signatures.p.serialize_rctsig_prunable(
                 ba, t.rct_signatures.type, native_inputs, native_outputs, mixin);
-        // HF21: the ZY input signatures (zy_sig) and token_proofs are
+        // HF22: the ZY input signatures (zy_sig) and token_proofs are
         // serialized right after rctsig_prunable in transaction::serialize_value,
         // and both sit after unprunable_size -- i.e. they are part of the
         // PRUNABLE region. The blob-slice path above hashes them

@@ -122,7 +122,7 @@ namespace rct {
     key scalarmultKey(const key &P, const key &a);
     //Computes aH where H= toPoint(cn_fast_hash(G)), G the basepoint
     key scalarmultH(const key & a);
-    // Computes a*X where X = 8*hash_to_curve("beldex_token_id_blinding_generator") (HF21+)
+    // Computes a*X where X = 8*hash_to_curve("beldex_token_id_blinding_generator") (HF22+)
     key scalarmultX(const key& a);
     // Returns a const reference to the X generator as a ge_p3 (for use in rctOps.cpp internals)
     const ge_p3& rct_get_ge_p3_X();

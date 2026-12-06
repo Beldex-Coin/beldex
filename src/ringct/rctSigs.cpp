@@ -872,7 +872,7 @@ namespace rct {
       return  prehash;
     }
 
-    key get_hf21_token_proof_message(const cryptonote::transaction& tx, const rct::ctkeyM& rings, hw::device &hwdev)
+    key get_hf22_token_proof_message(const cryptonote::transaction& tx, const rct::ctkeyM& rings, hw::device &hwdev)
     {
       const key pre = get_pre_clsag_hash(tx.rct_signatures, hwdev, true);
       std::vector<uint8_t> blob;
@@ -883,7 +883,7 @@ namespace rct {
       auto append_u8 = [&blob](uint8_t v) { blob.push_back(v); };
       auto append_u64 = [&append](uint64_t v) { append(&v, sizeof(v)); };
 
-      static constexpr char PROOF_DOMAIN[] = "BLDX_HF21_ASSET_PROOF_MSG_V1";
+      static constexpr char PROOF_DOMAIN[] = "BLDX_HF22_ASSET_PROOF_MSG_V1";
       append(PROOF_DOMAIN, sizeof(PROOF_DOMAIN) - 1);
       append(&pre, sizeof(pre));
 
@@ -1891,7 +1891,7 @@ namespace rct {
             return signMultisigMLSAG(rv, indices, k, msout, secret_key);
     }
 
-    // ── HF21: verTokenProofs ─────────────────────────────────────────────────
+    // ── HF22: verTokenProofs ─────────────────────────────────────────────────
 
     bool verTokenProofs(const cryptonote::transaction& tx,
                         const rct::ctkeyM& pubkeys,
@@ -2037,7 +2037,7 @@ namespace rct {
         // token_id_rings is only populated for indices where tx.vin[i] is a
         // txin_zy_input.
         size_t zy_sig_idx = 0;
-        const key tx_prefix_hash = get_hf21_token_proof_message(tx, pubkeys, hw::get_device("default"));
+        const key tx_prefix_hash = get_hf22_token_proof_message(tx, pubkeys, hw::get_device("default"));
 
         std::vector<const rct::ZY_sig*> zy_sigs;
         zy_sigs.reserve(tx.zy_sig.size());
@@ -2246,7 +2246,7 @@ namespace rct {
             }
         }
 
-        // ── 4. Verify HF21 PT balance proof (token conservation statement) ───
+        // ── 4. Verify HF22 PT balance proof (token conservation statement) ───
         const rct::zy_balance_proof* bal = nullptr;
         for (const auto& proof : tx.token_proofs)
         {
@@ -2313,7 +2313,7 @@ namespace rct {
             // so a recipient who can reconstruct the output masks learns
             // nothing about the real ring member from the pseudo-out
             // commitments. Binding to this tx comes from tx_prefix_hash
-            // (get_hf21_token_proof_message over the finalized tx).
+            // (get_hf22_token_proof_message over the finalized tx).
             if (!crypto::verify_linear_composition_proof(tx_prefix_hash, bal->P, bal->lcp))
             {
                 reason = "zy_balance_proof verification failed";
@@ -2321,7 +2321,7 @@ namespace rct {
             }
         }
 
-        // ── 5. Verify HF21 token outputs range proof (overflow/inflation guard) ─
+        // ── 5. Verify HF22 token outputs range proof (overflow/inflation guard) ─
         // Confirms every zyphora output's amount is in [0, 2^64), preventing a
         // wraparound-based inflation attack that the balance proof alone can't
         // catch (it only checks conservation, not range).
@@ -2442,7 +2442,7 @@ namespace rct {
       }
     }
 
-    // ── HF21: CLSAG-GGX (3-layer CLSAG over G, G, X) ──────────────────────────
+    // ── HF22: CLSAG-GGX (3-layer CLSAG over G, G, X) ──────────────────────────
     //
     // Proves, for a hidden real index l in a ring of size n:
     //   layer 0 (G): knowledge of p such that p*G == P[l]                 (stealth address)
@@ -2710,7 +2710,7 @@ namespace rct {
         catch (...) { return false; }
     }
 
-    // ── HF21: ZY_sig generation and verification ─────────────────────────────
+    // ── HF22: ZY_sig generation and verification ─────────────────────────────
     //
     // ZY_sig wraps CLSAG_GGX: a 3-layer ring signature proving stealth-address
     // ownership, amount-commitment balance and token-id balance for one input

@@ -676,7 +676,7 @@ namespace tools
       std::vector<wallet::transfer_details> transfers;
       m_wallet->get_transfers(transfers);
       std::map<crypto::token_id, std::string> token_tickers;
-      // HF21: aggregate per-token balances from ZY transfer details
+      // HF22: aggregate per-token balances from ZY transfer details
       {
         std::map<crypto::token_id, uint64_t> token_total, token_unlocked;
         for (const auto& td : transfers)
@@ -731,7 +731,7 @@ namespace tools
         {
           for (const auto& i : balance_per_subaddress)
             address_indices.insert(i.first);
-          // HF21: track token subaddresses
+          // HF22: track token subaddresses
           for (const auto& td : transfers)
           {
             if (td.is_zyphora() && !td.m_spent && td.m_subaddr_index.major == account_index)
@@ -751,7 +751,7 @@ namespace tools
           info.time_to_unlock = unlocked_balance_per_subaddress[i].second.second;
           info.label = m_wallet->get_subaddress_label(index);
           
-          // HF21: per-token balances for this specific subaddress
+          // HF22: per-token balances for this specific subaddress
           std::map<crypto::token_id, uint64_t> subaddr_token_total, subaddr_token_unlocked;
           const uint64_t blockchain_height = m_wallet->get_blockchain_current_height();
           for (const auto& td : transfers)
@@ -1140,7 +1140,7 @@ namespace tools
   //------------------------------------------------------------------------------------------------------------------------------
   static uint64_t total_amount(const wallet::pending_tx &ptx)
   {
-    // HF21: only sum NATIVE (BDX) destinations. A tx may carry destinations of
+    // HF22: only sum NATIVE (BDX) destinations. A tx may carry destinations of
     // different kinds (BDX and/or one privacy token), whose atomic units
     // are NOT comparable, so summing them into one number is meaningless (e.g.
     // 10 token-atoms + 10 BDX-atoms != 10000000010 of anything). Per-destination
@@ -1191,7 +1191,7 @@ namespace tools
         abd.amounts.push_back(dst.amount);
       fill(amounts_by_dest, abd);
 
-      // add spent key images. HF21: a privacy-token transfer spends both
+      // add spent key images. HF22: a privacy-token transfer spends both
       // native txin_to_key inputs (fee/change) and txin_zy_input inputs (the
       // token), so accept either -- both carry a k_image. Mirrors wallet2.cpp's
       // all_known_txin_type collection.
@@ -4072,7 +4072,7 @@ namespace {
     m_stop = true;
   }
 
-  // HF21: register a new privacy token
+  // HF22: register a new privacy token
   REGISTER_PRIVACY_TOKEN::response wallet_rpc_server::invoke(REGISTER_PRIVACY_TOKEN::request&& req)
   {
     require_open();
@@ -4235,7 +4235,7 @@ namespace {
     return res;
   }
 
-  // HF21: Mint additional tokens for an existing privacy token
+  // HF22: Mint additional tokens for an existing privacy token
   MINT_TOKEN::response wallet_rpc_server::invoke(MINT_TOKEN::request&& req)
   {
     require_open();
@@ -4320,7 +4320,7 @@ namespace {
     return res;
   }
 
-  // HF21: Burn supply from an existing privacy token
+  // HF22: Burn supply from an existing privacy token
   BURN_TOKEN::response wallet_rpc_server::invoke(BURN_TOKEN::request&& req)
   {
     require_open();
@@ -4369,7 +4369,7 @@ namespace {
     return res;
   }
 
-  // HF21: Update an existing privacy token metadata
+  // HF22: Update an existing privacy token metadata
   UPDATE_TOKEN::response wallet_rpc_server::invoke(UPDATE_TOKEN::request&& req)
   {
     require_open();

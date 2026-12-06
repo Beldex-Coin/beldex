@@ -101,7 +101,7 @@ namespace tools::wallet_rpc {
       KV_MAP_SERIALIZABLE
     };
 
-    // HF21: per-token balance entry
+    // HF22: per-token balance entry
     struct token_balance_entry
     {
       std::string token_id;           // Hex-encoded token pubkey
@@ -123,7 +123,7 @@ namespace tools::wallet_rpc {
       uint64_t num_unspent_outputs; // Number of unspent outputs available for the subaddress.
       uint64_t blocks_to_unlock;    // The number of blocks remaining for the balance to unlock
       uint64_t time_to_unlock;      // Timestamp of expected unlock
-      std::vector<token_balance_entry> token_balances; // HF21: per-token balances for this subaddress
+      std::vector<token_balance_entry> token_balances; // HF22: per-token balances for this subaddress
 
       KV_MAP_SERIALIZABLE
     };
@@ -137,7 +137,7 @@ namespace tools::wallet_rpc {
       std::vector<per_subaddress_info> per_subaddress; // Balance information for each subaddress in an account.
       uint64_t blocks_to_unlock;                       // The number of blocks remaining for the balance to unlock
       uint64_t   time_to_unlock;                       // Timestamp of expected unlock
-      // HF21: per-token balances (empty for wallets with no privacy token outputs)
+      // HF22: per-token balances (empty for wallets with no privacy token outputs)
       std::vector<token_balance_entry> token_balances;
 
       KV_MAP_SERIALIZABLE
@@ -2647,7 +2647,7 @@ This command is only required if the open wallet is one of the owners of a BNS r
       KV_MAP_SERIALIZABLE
     };
   };
-  // HF21: Register a new privacy token on-chain.
+  // HF22: Register a new privacy token on-chain.
   struct REGISTER_PRIVACY_TOKEN : RESTRICTED
   {
     static constexpr auto names() { return NAMES("register_privacy_token"); }
@@ -2705,7 +2705,7 @@ This command is only required if the open wallet is one of the owners of a BNS r
   };
 
   BELDEX_RPC_DOC_INTROSPECT
-  // HF21: Get a list of tokens created by the wallet
+  // HF22: Get a list of tokens created by the wallet
   struct GET_OWNED_TOKENS : RESTRICTED
   {
     static constexpr auto names() { return NAMES("get_owned_tokens"); }
@@ -2749,7 +2749,7 @@ This command is only required if the open wallet is one of the owners of a BNS r
     };
   };
 
-  // HF21: Mint additional tokens for an existing privacy token.
+  // HF22: Mint additional tokens for an existing privacy token.
   // The wallet must own the token. `amount` is in atomic units (the CLI
   // `mint_token` takes a display amount and scales it by decimal_point).
   // Minted tokens are sent to the wallet's primary address; account_index and
@@ -2804,7 +2804,7 @@ This command is only required if the open wallet is one of the owners of a BNS r
     };
   };
 
-  // HF21: Burn supply from an existing privacy token.
+  // HF22: Burn supply from an existing privacy token.
   struct BURN_TOKEN : RESTRICTED
   {
     static constexpr auto names() { return NAMES("burn_token"); }
@@ -2835,7 +2835,7 @@ This command is only required if the open wallet is one of the owners of a BNS r
     };
   };
 
-  // HF21: Update an existing privacy token metadata.
+  // HF22: Update an existing privacy token metadata.
   struct UPDATE_TOKEN : RESTRICTED
   {
     static constexpr auto names() { return NAMES("update_token"); }
