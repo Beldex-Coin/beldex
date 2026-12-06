@@ -7267,19 +7267,9 @@ wallet::transfer_view wallet2::make_transfer_view(const crypto::hash &txid, cons
   result.fee = pd.m_fee;
   result.note = get_tx_note(pd.m_tx_hash);
   result.pay_type = pd.m_type;
-  crypto::token_id deduced_token_id = pd.m_token_id;
-  if (deduced_token_id == crypto::null_tid)
-  {
-    for (auto it = m_transfers.rbegin(); it != m_transfers.rend(); ++it)
-    {
-      if (it->m_txid == pd.m_tx_hash && it->m_token_id != crypto::null_tid && it->amount() == pd.m_amount)
-      {
-        deduced_token_id = it->m_token_id;
-        break;
-      }
-    }
-  }
-  result.token_id = deduced_token_id != crypto::null_tid ? tools::type_to_hex(deduced_token_id) : "";
+  // The payment record holds the token id of the output it was made from. A
+  // BDX payment must stay BDX even when the same transaction also pays a token.
+  result.token_id = pd.is_token() ? tools::type_to_hex(pd.m_token_id) : "";
   result.subaddr_index = pd.m_subaddr_index;
   result.subaddr_indices.push_back(pd.m_subaddr_index);
   result.address = get_subaddress_as_str(pd.m_subaddr_index);
@@ -7575,19 +7565,9 @@ wallet::transfer_view wallet2::make_transfer_view(const crypto::hash &payment_id
   result.double_spend_seen = ppd.m_double_spend_seen;
   result.pay_type = wallet::pay_type::unspecified;
   result.type = "pool";
-  crypto::token_id deduced_token_id = pd.m_token_id;
-  if (deduced_token_id == crypto::null_tid)
-  {
-    for (auto it = m_transfers.rbegin(); it != m_transfers.rend(); ++it)
-    {
-      if (it->m_txid == pd.m_tx_hash && it->m_token_id != crypto::null_tid)
-      {
-        deduced_token_id = it->m_token_id;
-        break;
-      }
-    }
-  }
-  result.token_id = deduced_token_id != crypto::null_tid ? tools::type_to_hex(deduced_token_id) : "";
+  // The payment record holds the token id of the output it was made from. A
+  // BDX payment must stay BDX even when the same transaction also pays a token.
+  result.token_id = pd.is_token() ? tools::type_to_hex(pd.m_token_id) : "";
   result.subaddr_index = pd.m_subaddr_index;
   result.subaddr_indices.push_back(pd.m_subaddr_index);
   result.address = get_subaddress_as_str(pd.m_subaddr_index);

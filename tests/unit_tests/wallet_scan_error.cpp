@@ -9,18 +9,7 @@
 
 #include "gtest/gtest.h"
 
-#include "wallet/wallet2.h"
-
-// wallet2 declares this class a friend so tests can reach its private helpers.
-class wallet_accessor_test
-{
-public:
-  static void check_once(const tools::wallet2& w, const cryptonote::tx_out& o, const crypto::key_derivation& derivation,
-      tools::wallet2::tx_scan_info_t& info, bool& already_seen)
-  {
-    w.check_acc_out_precomp_once(o, derivation, {}, 0, nullptr, info, already_seen);
-  }
-};
+#include "wallet_accessor_test.h"
 
 namespace
 {

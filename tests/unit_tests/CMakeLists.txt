@@ -89,6 +89,7 @@ add_executable(unit_tests
   token_proof_binding.cpp
   token_collateral_lock.cpp
   wallet_scan_error.cpp
+  wallet_transfer_view.cpp
   unbound.cpp
   uri.cpp
   varint.cpp
