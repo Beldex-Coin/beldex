@@ -6230,10 +6230,32 @@ bool simple_wallet::confirm_and_send_tx(std::vector<cryptonote::address_parse_in
         if (subaddr_indices.size() > 1)
           prompt << tr("WARNING: Outputs of multiple addresses are being used together, which might potentially compromise your confidentiality.\n");
       }
+      // A token being registered by one of these transactions is not known to
+      // the wallet or the daemon yet, so its ticker and decimals are read from
+      // the registration carried in the transaction itself.
+      std::unordered_map<crypto::token_id, token_display_info> registering;
+      for (const auto& ptx : ptx_vector)
+      {
+        cryptonote::tx_extra_token_descriptor_operation tdo{};
+        if (cryptonote::get_token_descriptor_operation_from_tx_extra(ptx.tx.extra, tdo) &&
+            tdo.operation_type == cryptonote::token_descriptor_operation_type::register_token)
+          registering[cryptonote::get_or_calculate_token_id(tdo)] = {tdo.descriptor.decimal_point, tdo.descriptor.ticker};
+      }
       for (const auto& [tid, amount] : token_sent)
-        prompt << boost::format(tr("Sending %s  ")) % format_amount_with_token_id(*m_wallet, amount, tools::type_to_hex(tid));
+      {
+        std::string formatted;
+        if (auto it = registering.find(tid); it != registering.end())
+        {
+          formatted = print_token_amount(amount, it->second.decimal_point);
+          if (!it->second.ticker.empty())
+            formatted += " " + it->second.ticker;
+        }
+        else
+          formatted = format_amount_with_token_id(*m_wallet, amount, tools::type_to_hex(tid));
+        prompt << boost::format(tr("Sending %s  ")) % formatted;
+      }
       if (total_sent > 0 || token_sent.empty())
-        prompt << boost::format(tr("Sending %s  ")) % print_money(total_sent);
+        prompt << boost::format(tr("Sending %s BDX  ")) % print_money(total_sent);
       if (ptx_vector.size() > 1)
       {
         prompt << boost::format(tr("Your transaction needs to be split into %llu transactions.  "
