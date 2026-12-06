@@ -8192,30 +8192,6 @@ bool simple_wallet::register_privacy_token(const std::vector<std::string>& args_
                               << tr("  Initial supply: ") << print_token_amount(descriptor.current_supply, descriptor.decimal_point) << "\n"
                               << tr("  Max supply: ") << print_token_amount(descriptor.total_max_supply, descriptor.decimal_point);
 
-    // L-2: the confirmation prompt showed none of what this actually costs. State the
-    // collateral lock (amount, duration and the height it unlocks at) and the registration
-    // fee explicitly, before confirm_and_send_tx asks the user to approve the spend.
-    {
-      std::string height_err;
-      const uint64_t bc_height = m_wallet->get_daemon_blockchain_height(height_err);
-      const auto reg_fee = tokens::fee_for_operation(
-          cryptonote::feature::PRIVACY_TOKENS, cryptonote::token_descriptor_operation_type::register_token,
-          m_wallet->nettype());
-      success_msg_writer() << tr("\nThis registration will also:\n")
-                           << tr("  Lock collateral: ") << print_money(tokens::registration_collateral_amount(m_wallet->nettype()))
-                           << tr(" BDX for ") << tokens::REGISTRATION_COLLATERAL_LOCK_BLOCKS << tr(" blocks")
-                           << (height_err.empty()
-                                 ? std::string{" (unlocks at block ~"} +
-                                       std::to_string(bc_height + tokens::REGISTRATION_COLLATERAL_LOCK_BLOCKS) + ")"
-                                 : std::string{})
-                           << "\n"
-                           << tr("  Registration fee: ") << print_money(reg_fee.burn_amount + reg_fee.governance_amount)
-                           << tr(" BDX (") << print_money(reg_fee.burn_amount)
-                           << tr(" burned, ") << print_money(reg_fee.governance_amount)
-                           << tr(" to the governance wallet), on top of the network tx fee\n")
-                           << tr("  The locked collateral is returned to you when it unlocks; the fee is not.");
-    }
-
     // Create destination with initial supply - will be minted immediately to wallet
     std::vector<cryptonote::tx_destination_entry> dsts;
     if (descriptor.current_supply > 0)
@@ -8237,6 +8213,32 @@ bool simple_wallet::register_privacy_token(const std::vector<std::string>& args_
     {
       fail_msg_writer() << tr("No outputs found or daemon not ready");
       return false;
+    }
+
+    // The confirmation prompt showed none of what this actually costs. State the
+    // collateral lock (amount, duration and the height it unlocks at) and the registration
+    // fee explicitly, before confirm_and_send_tx asks the user to approve the spend. The
+    // unlock height is read from the transaction that was built, so what is shown is what
+    // will be signed and sent.
+    {
+      uint64_t unlock_height = 0;
+      if (!tools::wallet2::get_registration_collateral_unlock_height(ptx_vector.front().tx, unlock_height))
+      {
+        fail_msg_writer() << tr("The registration transaction has no collateral lock");
+        return false;
+      }
+      const auto reg_fee = tokens::fee_for_operation(
+          cryptonote::feature::PRIVACY_TOKENS, cryptonote::token_descriptor_operation_type::register_token,
+          m_wallet->nettype());
+      success_msg_writer() << tr("\nThis registration will also:\n")
+                           << tr("  Lock collateral: ") << print_money(tokens::registration_collateral_amount(m_wallet->nettype()))
+                           << tr(" BDX for ") << tokens::REGISTRATION_COLLATERAL_LOCK_BLOCKS << tr(" blocks")
+                           << tr(" (unlocks at block ") << unlock_height << ")\n"
+                           << tr("  Registration fee: ") << print_money(reg_fee.burn_amount + reg_fee.governance_amount)
+                           << tr(" BDX (") << print_money(reg_fee.burn_amount)
+                           << tr(" burned, ") << print_money(reg_fee.governance_amount)
+                           << tr(" to the governance wallet), on top of the network tx fee\n")
+                           << tr("  The locked collateral is returned to you when it unlocks; the fee is not.");
     }
 
     cryptonote::address_parse_info self_info{};

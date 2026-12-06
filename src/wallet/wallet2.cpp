@@ -12785,11 +12785,20 @@ std::vector<wallet2::pending_tx> wallet2::create_privacy_token_registration_tx(
     MINFO("create_privacy_token_registration_tx: amount " << dest.amount << ", is_subaddress " << dest.is_subaddress << ", token_id " << dest.token_id);
   }
 
-  std::string err, err2;
-  const uint64_t blockchain_height = std::max(get_daemon_blockchain_height(err),
-                                             get_daemon_blockchain_target_height(err2));
-  THROW_WALLET_EXCEPTION_IF(!err.empty() || !err2.empty(), error::wallet_internal_error,
-      std::string(ERR_MSG_NETWORK_HEIGHT_QUERY_FAILED) + (err.empty() ? err2 : err));
+  // The collateral unlock height is counted from the chain height. Take it from the
+  // chain this wallet has synced, not from what the daemon claims: the daemon's target
+  // height is whatever a peer (or the daemon itself) says the network is at, and a
+  // wrong value would lock the collateral for far longer than the lock period. The
+  // daemon's own height is only used to notice that the wallet is behind.
+  std::string err;
+  const uint64_t daemon_height = get_daemon_blockchain_height(err);
+  THROW_WALLET_EXCEPTION_IF(!err.empty(), error::wallet_internal_error,
+      std::string(ERR_MSG_NETWORK_HEIGHT_QUERY_FAILED) + err);
+  const uint64_t blockchain_height = get_blockchain_current_height();
+  THROW_WALLET_EXCEPTION_IF(daemon_height > blockchain_height + tokens::REGISTRATION_COLLATERAL_LOCK_TOLERANCE_BLOCKS,
+      error::wallet_internal_error,
+      "Wallet is not synced with the daemon (wallet height " + std::to_string(blockchain_height) +
+          ", daemon height " + std::to_string(daemon_height) + "); refresh the wallet and try again");
 
   cryptonote::tx_destination_entry collateral_dest;
   collateral_dest.addr = get_subaddress({subaddr_account, 0});
@@ -12826,9 +12835,32 @@ std::vector<wallet2::pending_tx> wallet2::create_privacy_token_registration_tx(
   // (construct_tx_with_tx_key), which is the first point where the collateral
   // output's blinding mask exists and the last point where tx.extra can still
   // change before the prefix hash is signed.
-  return create_transactions_2(dsts, fake_outs_count, 0 /*unlock_time*/,
-                               priority, extra, subaddr_account,
-                               subaddr_indices, tx_params);
+  auto ptx_vector = create_transactions_2(dsts, fake_outs_count, 0 /*unlock_time*/,
+                                          priority, extra, subaddr_account,
+                                          subaddr_indices, tx_params);
+
+  // Check the lock that actually went into the transaction, against the same range
+  // consensus accepts, so a wrong value is caught here and not by a rejected relay.
+  for (const auto& ptx : ptx_vector)
+  {
+    uint64_t unlock_height = 0;
+    THROW_WALLET_EXCEPTION_IF(!get_registration_collateral_unlock_height(ptx.tx, unlock_height),
+        error::wallet_internal_error, "Token registration transaction has no collateral lock");
+    THROW_WALLET_EXCEPTION_IF(!tokens::registration_collateral_unlock_height_valid(unlock_height, blockchain_height),
+        error::wallet_internal_error,
+        "Token registration collateral unlock height " + std::to_string(unlock_height) +
+            " is outside the allowed range for height " + std::to_string(blockchain_height));
+  }
+  return ptx_vector;
+}
+// ─────────────────────────────────────────────────────────────────────────────
+bool wallet2::get_registration_collateral_unlock_height(const cryptonote::transaction& tx, uint64_t& unlock_height)
+{
+  cryptonote::tx_extra_collateral_lock lock;
+  if (!cryptonote::get_collateral_lock_from_tx_extra(tx.extra, lock) || lock.output_index >= tx.vout.size())
+    return false;
+  unlock_height = tx.get_unlock_time(lock.output_index);
+  return true;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

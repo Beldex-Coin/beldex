@@ -4141,9 +4141,8 @@ bool Blockchain::check_tx_inputs(transaction& tx, tx_verification_context &tvc, 
           return false;
         }
         const uint64_t chain_height = get_current_blockchain_height();
-        const uint64_t min_collateral_unlock_height =
-            chain_height + tokens::REGISTRATION_COLLATERAL_LOCK_BLOCKS -
-            tokens::REGISTRATION_COLLATERAL_LOCK_TOLERANCE_BLOCKS;
+        const uint64_t min_collateral_unlock_height = tokens::registration_collateral_min_unlock_height(chain_height);
+        const uint64_t max_collateral_unlock_height = tokens::registration_collateral_max_unlock_height(chain_height);
 
         cryptonote::tx_extra_collateral_lock coll_lock;
         if (!cryptonote::get_collateral_lock_from_tx_extra(tx.extra, coll_lock))
@@ -4193,11 +4192,14 @@ bool Blockchain::check_tx_inputs(transaction& tx, tx_verification_context &tvc, 
         }
 
         const uint64_t collateral_unlock_time = tx.get_unlock_time(collateral_index);
-        if (!(collateral_unlock_time < cryptonote::MAX_BLOCK_NUMBER &&
-              collateral_unlock_time >= min_collateral_unlock_height))
+        // The upper limit matters as much as the lower one: the wallet derives this height
+        // from what its daemon reports, and an unbounded value would lock the collateral for
+        // as long as a lying daemon chose.
+        if (!tokens::registration_collateral_unlock_height_valid(collateral_unlock_time, chain_height))
         {
-          tvc.m_verbose_error = "Token registration collateral output must be locked by block height, until at least " +
-                                std::to_string(min_collateral_unlock_height) + " (declared unlock time " +
+          tvc.m_verbose_error = "Token registration collateral output must be locked by block height, until a height between " +
+                                std::to_string(min_collateral_unlock_height) + " and " +
+                                std::to_string(max_collateral_unlock_height) + " (declared unlock time " +
                                 std::to_string(collateral_unlock_time) + ")";
           MERROR_VER("Failed to validate Token TX reason: " << tvc.m_verbose_error);
           return false;

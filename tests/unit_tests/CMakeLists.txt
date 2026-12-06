@@ -86,6 +86,7 @@ add_executable(unit_tests
   token_output_index.cpp
   token_pool.cpp
   token_cold_sign.cpp
+  token_collateral_lock.cpp
   wallet_scan_error.cpp
   unbound.cpp
   uri.cpp

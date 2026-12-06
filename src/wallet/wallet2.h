@@ -1022,6 +1022,9 @@ private:
         const std::vector<uint8_t>& extra,
         uint32_t subaddr_account,
         std::set<uint32_t> subaddr_indices);
+    // The height the registration collateral in `tx` unlocks at, read from the
+    // transaction itself. False if `tx` carries no collateral lock.
+    static bool get_registration_collateral_unlock_height(const cryptonote::transaction& tx, uint64_t& unlock_height);
     std::vector<pending_tx> create_token_mint_tx(
         std::vector<cryptonote::tx_destination_entry> dsts,
         const crypto::token_id& token_id,

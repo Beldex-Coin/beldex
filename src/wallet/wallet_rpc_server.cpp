@@ -4151,6 +4151,7 @@ namespace {
     res.ticker = descriptor.ticker;
     res.full_name = descriptor.full_name;
     res.tx_fee = ptx_vector.front().fee;
+    tools::wallet2::get_registration_collateral_unlock_height(ptx_vector.front().tx, res.collateral_unlock_height);
 
     if (req.get_tx_key)
       res.tx_key = tools::type_to_hex(ptx_vector.front().tx_key);

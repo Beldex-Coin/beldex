@@ -2679,6 +2679,7 @@ This command is only required if the open wallet is one of the owners of a BNS r
       std::string ticker;         // Confirmed ticker from descriptor
       std::string full_name;      // Full name from descriptor
       uint64_t tx_fee = 0;        // Fee paid in this transaction
+      uint64_t collateral_unlock_height = 0; // Block height at which the locked collateral becomes spendable, as written in the transaction
       KV_MAP_SERIALIZABLE
     };
   };

@@ -163,6 +163,28 @@ constexpr uint64_t registration_collateral_amount(cryptonote::network_type netty
 
 inline constexpr uint64_t REGISTRATION_COLLATERAL_LOCK_BLOCKS = 2880 * 30 * 6;
 inline constexpr uint64_t REGISTRATION_COLLATERAL_LOCK_TOLERANCE_BLOCKS = 60;
+// How far past the intended unlock height (chain height + lock period) a
+// registration may lock its collateral. Without an upper limit a wallet fed a
+// wrong height locks the collateral for as long as that height says.
+inline constexpr uint64_t REGISTRATION_COLLATERAL_LOCK_MAX_EXCESS_BLOCKS = 2880;
+
+// The collateral unlock heights consensus accepts for a registration validated
+// at `chain_height`: both ends inclusive.
+constexpr uint64_t registration_collateral_min_unlock_height(uint64_t chain_height)
+{
+  return chain_height + REGISTRATION_COLLATERAL_LOCK_BLOCKS - REGISTRATION_COLLATERAL_LOCK_TOLERANCE_BLOCKS;
+}
+constexpr uint64_t registration_collateral_max_unlock_height(uint64_t chain_height)
+{
+  return chain_height + REGISTRATION_COLLATERAL_LOCK_BLOCKS + REGISTRATION_COLLATERAL_LOCK_MAX_EXCESS_BLOCKS;
+}
+constexpr bool registration_collateral_unlock_height_valid(uint64_t unlock_height, uint64_t chain_height)
+{
+  // An unlock value at or above MAX_BLOCK_NUMBER is a timestamp, not a height.
+  return unlock_height < cryptonote::MAX_BLOCK_NUMBER &&
+         unlock_height >= registration_collateral_min_unlock_height(chain_height) &&
+         unlock_height <= registration_collateral_max_unlock_height(chain_height);
+}
 // Token operation surcharges in atomic BDX, in addition to the ordinary
 // network fee. These preserve the existing HF21 amounts. Changing the amounts
 // after activation requires a new hardfork branch, not a database migration.
