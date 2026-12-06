@@ -17,6 +17,7 @@
 #include "crypto/hash.h"
 #include "crypto/token_proofs.h"
 #include "ringct/rctOps.h"
+#include "ringct/rctSigs.h"
 
 namespace cryptonote
 {
@@ -782,9 +783,12 @@ bool validate_tx_token_operations_against_db(
       {
         if (const auto* p = std::get_if<rct::token_operation_ownership_proof>(&proof))
         {
+          // The owner signs the prefix hash together with the other token proofs,
+          // so that none of them can be replaced without the owner's key.
           crypto::hash prefix_hash;
           get_transaction_prefix_hash(tx, prefix_hash);
-          if (crypto::verify_schnorr_sig(rct::hash2rct(prefix_hash), rct::pk2rct(expected_owner), p->sig))
+          const rct::key ownership_message = rct::get_hf22_token_ownership_message(rct::hash2rct(prefix_hash), tx.token_proofs);
+          if (crypto::verify_schnorr_sig(ownership_message, rct::pk2rct(expected_owner), p->sig))
           {
             ownership_verified = true;
             break;

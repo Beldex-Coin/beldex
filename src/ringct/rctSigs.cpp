@@ -933,6 +933,46 @@ namespace rct {
       return hash2rct(h);
     }
 
+    // H(domain || base || H(serialized token proofs)). The proofs are serialized
+    // exactly as they are for the transaction hash.
+    static key hash_token_proofs_into(std::string_view domain, const key& base, const std::vector<token_proof_v>& token_proofs)
+    {
+      std::string proofs_blob;
+      {
+        serialization::binary_string_archiver ba;
+        serialization::value(ba, const_cast<std::vector<token_proof_v>&>(token_proofs));
+        proofs_blob = ba.str();
+      }
+      crypto::hash proofs_hash = crypto::null_hash;
+      crypto::cn_fast_hash(proofs_blob.data(), proofs_blob.size(), proofs_hash);
+
+      std::string blob;
+      blob.reserve(domain.size() + sizeof(base) + sizeof(proofs_hash));
+      blob.append(domain);
+      blob.append(reinterpret_cast<const char*>(base.bytes), sizeof(base.bytes));
+      blob.append(proofs_hash.data, sizeof(proofs_hash.data));
+
+      crypto::hash h = crypto::null_hash;
+      crypto::cn_fast_hash(blob.data(), blob.size(), h);
+      return hash2rct(h);
+    }
+
+    key get_hf22_token_sig_message(const key& proof_message, const std::vector<token_proof_v>& token_proofs)
+    {
+      return hash_token_proofs_into(std::string_view{"BLDX_HF22_ASSET_SIG_MSG_V1"}, proof_message, token_proofs);
+    }
+
+    key get_hf22_token_ownership_message(const key& prefix_hash, const std::vector<token_proof_v>& token_proofs)
+    {
+      // The ownership proof cannot sign itself; it signs the rest.
+      std::vector<token_proof_v> others;
+      others.reserve(token_proofs.size());
+      for (const auto& proof : token_proofs)
+        if (!std::holds_alternative<token_operation_ownership_proof>(proof))
+          others.push_back(proof);
+      return hash_token_proofs_into(std::string_view{"BLDX_HF22_ASSET_OWNER_MSG_V1"}, prefix_hash, others);
+    }
+
     clsag proveRctCLSAGSimple(const key &message, const ctkeyV &pubs, const ctkey &inSk, const key &a, const key &Cout, const multisig_kLRki *kLRki, key *mscout, key *mspout, unsigned int index, hw::device &hwdev) {
         //setup vars
         size_t rows = 1;
@@ -2038,6 +2078,9 @@ namespace rct {
         // txin_zy_input.
         size_t zy_sig_idx = 0;
         const key tx_prefix_hash = get_hf22_token_proof_message(tx, pubkeys, hw::get_device("default"));
+        // The ZY_sigs sign the proof message together with the token proofs, so
+        // that no proof can be replaced without a spender's key (see rctSigs.h).
+        const key zy_sig_message = get_hf22_token_sig_message(tx_prefix_hash, tx.token_proofs);
 
         std::vector<const rct::ZY_sig*> zy_sigs;
         zy_sigs.reserve(tx.zy_sig.size());
@@ -2102,7 +2145,7 @@ namespace rct {
                 return false;
             }
 
-            if (!verZYSig(tx_prefix_hash, zy_sig, ring_dest, ring_amount, ring_token_id,
+            if (!verZYSig(zy_sig_message, zy_sig, ring_dest, ring_amount, ring_token_id,
                           zy_sig.pseudo_out_amount_commitment, zy_sig.pseudo_out_blinded_token_id))
             {
                 reason = "ZY_sig verification failed for input " + std::to_string(i);
@@ -2233,7 +2276,8 @@ namespace rct {
         {
             if (const auto* op = std::get_if<rct::token_operation_ownership_proof>(&proof))
             {
-                // The message signed is the tx prefix hash.
+                // The message signed is get_hf22_token_ownership_message: the tx
+                // prefix hash plus the other token proofs.
                 // The public key is retrieved from the token descriptor in
                 // validate_tx_token_operations_against_db (token_history_utils).
                 // Here we check the proof is non-zero (structural check only;

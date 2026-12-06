@@ -1599,26 +1599,6 @@ namespace cryptonote
 
           if (!zero_secret_key)
           {
-            // ── HF22: ZY_sig generation for zyphora inputs ──────────────────────
-            // Deferred until now since the ring signature message depends on
-            // the finalized tx. zy_pending is index-aligned with the final
-          // tx.vin order, so the resulting ZY_sigs come out in the same
-          // relative order as their zyphora inputs (matching
-          // verTokenProofs's matching convention).
-          for (size_t i = 0; i < zy_pending.size(); ++i)
-          {
-            if (!zy_pending[i])
-              continue;
-            const auto& p = *zy_pending[i];
-            rct::ZY_sig zy_sig = rct::genZYSig(token_proof_message, p.ring_P, p.ring_A, p.ring_T,
-                                               p.spend_secret, p.amount_mask_diff, p.token_mask_diff,
-                                               p.pseudo_out_amount_commitment, p.pseudo_out_blinded_token_id,
-                                               p.real_index);
-            // ZY_sig lives under the tx's signatures (tx.zy_sig), not in
-            // token_proofs -- see transaction::zy_sig (cryptonote_basic.h).
-            tx.zy_sig.push_back(std::move(zy_sig));
-          }
-
           // ── HF22: token surjection proof (BGE) for zyphora outputs ─────────
           // Proves each zyphora output's blinded_token_id is a valid blinding
           // of one of the tx's legitimate token sources, without revealing which
@@ -1900,13 +1880,43 @@ namespace cryptonote
           if (tx_params.tx_type == txtype::register_privacy_token || tx_params.tx_type == txtype::mint_token || tx_params.tx_type == txtype::update_token)
           {
             rct::token_operation_ownership_proof ownership_proof{};
-            if (!crypto::generate_schnorr_sig(rct::hash2rct(tx_prefix_hash), rct::pk2rct(sender_account_keys.m_account_address.m_spend_public_key), rct::sk2rct(sender_account_keys.m_spend_secret_key), ownership_proof.sig))
+            // Signs the prefix hash together with every proof attached above, so
+            // that none of them can be replaced without the owner's key. This
+            // must stay the last entry pushed to tx.token_proofs.
+            const rct::key ownership_message = rct::get_hf22_token_ownership_message(rct::hash2rct(tx_prefix_hash), tx.token_proofs);
+            if (!crypto::generate_schnorr_sig(ownership_message, rct::pk2rct(sender_account_keys.m_account_address.m_spend_public_key), rct::sk2rct(sender_account_keys.m_spend_secret_key), ownership_proof.sig))
             {
               LOG_ERROR("Failed to generate token ownership proof");
               return false;
             }
             tx.token_proofs.push_back(std::move(ownership_proof));
-            MINFO("Attached ownership proof for register/mint/update token tx: " << get_transaction_hash(tx));
+            MINFO("Attached ownership proof for register/mint/update token tx");
+          }
+
+          // ── HF22: ZY_sig generation for zyphora inputs ──────────────────────
+          // Made last: each ZY_sig signs the proof message together with every
+          // token proof attached above (rct::get_hf22_token_sig_message), so
+          // tx.token_proofs must be final here. Several of those proofs are built
+          // only from output secrets the recipient also knows; without this a
+          // recipient could swap them for other valid proofs and change the tx
+          // hash. zy_pending is index-aligned with the final tx.vin order, so
+          // the resulting ZY_sigs come out in the same relative order as their
+          // zyphora inputs (matching verTokenProofs's matching convention).
+          {
+            const rct::key zy_sig_message = rct::get_hf22_token_sig_message(token_proof_message, tx.token_proofs);
+            for (size_t i = 0; i < zy_pending.size(); ++i)
+            {
+              if (!zy_pending[i])
+                continue;
+              const auto& p = *zy_pending[i];
+              rct::ZY_sig zy_sig = rct::genZYSig(zy_sig_message, p.ring_P, p.ring_A, p.ring_T,
+                                                 p.spend_secret, p.amount_mask_diff, p.token_mask_diff,
+                                                 p.pseudo_out_amount_commitment, p.pseudo_out_blinded_token_id,
+                                                 p.real_index);
+              // ZY_sig lives under the tx's signatures (tx.zy_sig), not in
+              // token_proofs -- see transaction::zy_sig (cryptonote_basic.h).
+              tx.zy_sig.push_back(std::move(zy_sig));
+            }
           }
           } // if (!zero_secret_key)
 

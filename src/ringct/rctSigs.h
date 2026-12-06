@@ -213,5 +213,20 @@ namespace rct {
     xmr_amount decodeRctSimple(const rctSig & rv, const key & sk, unsigned int i, hw::device &hwdev);
     key get_pre_clsag_hash(const rctSig &rv, hw::device &hwdev, bool hash_bulletproof_plus = false);
     key get_hf22_token_proof_message(const cryptonote::transaction& tx, const rct::ctkeyM& rings, hw::device &hwdev);
+    // The token proofs are part of the transaction hash, and several of them (the
+    // output range proof, and for a mint the surjection and amount-commitment
+    // proofs) are built only from output secrets that the recipient of those
+    // outputs also holds. Unless a key the recipient does not have signs them, the
+    // recipient can replace them with other valid proofs and so change the
+    // transaction hash. These two messages put a hash of the proofs under such a
+    // signature:
+    //  - every ZY_sig (one per token input, made with the spender's key) signs
+    //    get_hf22_token_sig_message: the proof message plus every token proof;
+    //  - the token ownership proof (register, mint, update; made with the owner's
+    //    key) signs get_hf22_token_ownership_message: the prefix hash plus every
+    //    token proof other than the ownership proof itself.
+    // Every transaction that carries token proofs has at least one of the two.
+    key get_hf22_token_sig_message(const key& proof_message, const std::vector<token_proof_v>& token_proofs);
+    key get_hf22_token_ownership_message(const key& prefix_hash, const std::vector<token_proof_v>& token_proofs);
     bool signMultisig(rctSig &rv, const std::vector<unsigned int> &indices, const keyV &k, const multisig_out &msout, const key &secret_key);
 }
