@@ -8124,12 +8124,12 @@ namespace
       return nullptr;
 
     auto it = std::find_if(buckets.begin(), buckets.end(), [&](const auto& bucket) {
-      return bucket.token_id == token_id && bucket.subaddr_minor == preferred_minor;
+      return bucket.token_id == token_id && bucket.subaddr_minor == preferred_minor && !bucket.outputs.empty();
     });
     if (it == buckets.end())
     {
       it = std::find_if(buckets.begin(), buckets.end(), [&](const auto& bucket) {
-        return bucket.token_id == token_id;
+        return bucket.token_id == token_id && !bucket.outputs.empty();
       });
     }
 
