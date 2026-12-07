@@ -16784,7 +16784,7 @@ uint64_t wallet2::import_key_images(const std::vector<std::pair<crypto::key_imag
   for(size_t i = 0; i < offset; ++i)
   {
     const transfer_details &td = m_transfers[i];
-    if (td.m_frozen)
+    if (td.m_frozen || td.m_token_id != crypto::null_tid)
       continue;
     uint64_t amount = td.amount();
     if (td.m_spent)
@@ -16800,10 +16800,13 @@ uint64_t wallet2::import_key_images(const std::vector<std::pair<crypto::key_imag
     if (td.m_frozen)
       continue;
     uint64_t amount = td.amount();
-    if (td.m_spent)
-      spent += amount;
-    else
-      unspent += amount;
+    if (td.m_token_id == crypto::null_tid)
+    {
+      if (td.m_spent)
+        spent += amount;
+      else
+        unspent += amount;
+    }
     LOG_PRINT_L2("Transfer " << i << ": " << print_money(amount) << " (" << td.m_global_output_index << "): "
         << (td.m_spent ? "spent" : "unspent") << " (key image " << key_images[i] << ")");
 

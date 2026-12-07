@@ -3896,18 +3896,62 @@ namespace cryptonote::rpc {
     auto& req  = req_resp.request;
     auto& resp = req_resp.response;
 
-    auto& db = m_core.get_blockchain_storage().get_db();
-    const auto all_ids = db.get_all_token_ids();
+    const bool filter_owner = !req.owner.empty();
+    crypto::public_key owner{};
+    if (filter_owner && (req.owner.size() != 64 || !oxenc::is_hex(req.owner) || !tools::hex_to_type(req.owner, owner)))
+      throw rpc_error{ERROR_WRONG_PARAM, "owner must be a 64-character hex public key"};
 
+    auto& db = m_core.get_blockchain_storage().get_db();
+    cryptonote::db_rtxn_guard snapshot{db};
     const uint64_t offset = req.offset;
-    const uint64_t count  = req.count;
+    // Token state is much larger than an id, so bound a page that carries it.
+    const uint64_t count = req.include_info ? std::min(req.count, GET_TOKEN_LIST::MAX_INFO_COUNT) : req.count;
+
+    uint64_t total_count = 0;
+    auto ids = filter_owner ? db.get_token_ids_by_owner(owner, offset, count, total_count)
+                            : db.get_all_token_ids();
+    uint64_t first = 0;
+    uint64_t end = ids.size();
+    if (!filter_owner)
+    {
+      total_count = ids.size();
+      first = std::min(offset, total_count);
+      end = first + std::min(count, total_count - first);
+    }
 
     nlohmann::json token_ids = nlohmann::json::array();
-    for (uint64_t i = offset; i < all_ids.size() && i < offset + count; ++i)
-      token_ids.push_back(tools::type_to_hex(all_ids[i]));
+    nlohmann::json tokens = nlohmann::json::array();
+    for (uint64_t i = first; i < end; ++i)
+    {
+      const auto& id = ids[i];
+      std::string id_hex = tools::type_to_hex(id);
+      if (req.include_info)
+      {
+        cryptonote::token_consensus_state state{};
+        std::string reason;
+        if (!cryptonote::load_token_state(db, id, state, reason))
+          throw rpc_error{ERROR_INTERNAL, "Failed to load token state for " + id_hex + ": " + reason};
+        tokens.push_back({
+          {"token_id",           id_hex},
+          {"ticker",             state.descriptor.ticker},
+          {"full_name",          state.descriptor.full_name},
+          {"owner",              tools::type_to_hex(state.descriptor.owner)},
+          {"current_supply",     state.current_supply},
+          {"total_max_supply",   state.total_max_supply},
+          {"total_minted",       state.total_minted},
+          {"remaining_mintable", state.total_max_supply > state.total_minted
+              ? state.total_max_supply - state.total_minted : 0},
+          {"decimal_point",      state.descriptor.decimal_point},
+          {"meta_info",          state.descriptor.meta_info},
+        });
+      }
+      token_ids.push_back(std::move(id_hex));
+    }
 
     resp["token_ids"]    = std::move(token_ids);
-    resp["total_count"]  = all_ids.size();
+    if (req.include_info)
+      resp["tokens"]     = std::move(tokens);
+    resp["total_count"]  = total_count;
     resp["status"]       = STATUS_OK;
   }
 
