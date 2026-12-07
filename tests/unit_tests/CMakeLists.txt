@@ -82,12 +82,14 @@ add_executable(unit_tests
   token_fees.cpp
   token_coinbase.cpp
   token_security.cpp
+  token_text_json.cpp
   token_proofs.cpp
   token_output_index.cpp
   token_pool.cpp
   token_cold_sign.cpp
   token_proof_binding.cpp
   token_collateral_lock.cpp
+  token_list_paged.cpp
   wallet_scan_error.cpp
   wallet_transfer_view.cpp
   unbound.cpp

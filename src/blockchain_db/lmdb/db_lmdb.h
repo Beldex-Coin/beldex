@@ -455,6 +455,7 @@ private:
   bool remove_token_history(const crypto::token_id& token_id) override;
   bool token_exists(const crypto::token_id &token_id) const override;
   std::vector<crypto::token_id> get_all_token_ids() const override;
+  std::vector<crypto::token_id> get_token_ids_paged(uint64_t offset, uint64_t count, uint64_t &total_count) const override;
 
   void set_token_undo(uint64_t height, const std::string &data) override;
   bool get_token_undo(uint64_t height, std::string &data) const override;
