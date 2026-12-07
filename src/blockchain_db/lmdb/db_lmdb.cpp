@@ -6723,16 +6723,35 @@ bool BlockchainLMDB::token_exists(const crypto::token_id& token_id) const
 
 std::vector<crypto::token_id> BlockchainLMDB::get_all_token_ids() const
 {
+  uint64_t total_count = 0;
+  return get_token_ids_paged(0, std::numeric_limits<uint64_t>::max(), total_count);
+}
+
+std::vector<crypto::token_id> BlockchainLMDB::get_token_ids_paged(uint64_t offset, uint64_t count, uint64_t &total_count) const
+{
   LOG_PRINT_L3("BlockchainLMDB::" << __func__);
   check_open();
 
   TXN_PREFIX_RDONLY();
   RCURSOR(token_histories)
 
+  // token_histories holds exactly one record per token (no MDB_DUPSORT), so
+  // the table's entry count is the registry size, with no iteration.
+  MDB_stat db_stat;
+  if (int stat_result = mdb_stat(m_txn, m_token_histories, &db_stat))
+    throw0(DB_ERROR(lmdb_error("Failed to query token table stats: ", stat_result).c_str()));
+  total_count = db_stat.ms_entries;
+
   std::vector<crypto::token_id> result;
+  if (offset >= total_count || count == 0)
+    return result;
+
+  const uint64_t page_size = std::min(count, total_count - offset);
+  result.reserve(page_size);
+
   MDB_val key{}, value{};
   MDB_cursor_op op = MDB_FIRST;
-  while (true)
+  for (uint64_t i = 0; result.size() < page_size; ++i)
   {
     int get_result = mdb_cursor_get(m_cur_token_histories, &key, &value, op);
     op = MDB_NEXT;
@@ -6741,6 +6760,8 @@ std::vector<crypto::token_id> BlockchainLMDB::get_all_token_ids() const
       break;
     if (get_result != MDB_SUCCESS)
       throw0(DB_ERROR(lmdb_error("Failed to enumerate tokens: ", get_result)));
+    if (i < offset)
+      continue;
     if (key.mv_size != sizeof(crypto::token_id))
       throw0(DB_ERROR("Invalid key size in tokens table"));
 

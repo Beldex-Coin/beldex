@@ -177,6 +177,7 @@ public:
   bool remove_token_history(const crypto::token_id &token_id) override { return false; }
   bool token_exists(const crypto::token_id &token_id) const override { return false; }
   std::vector<crypto::token_id> get_all_token_ids() const override { return {}; }
+  std::vector<crypto::token_id> get_token_ids_paged(uint64_t, uint64_t, uint64_t &total_count) const override { total_count = 0; return {}; }
   void set_token_undo(uint64_t height, const std::string &data) override { }
   bool get_token_undo(uint64_t height, std::string &data) const override { return false; }
   bool del_token_undo(uint64_t height) override { return false; }

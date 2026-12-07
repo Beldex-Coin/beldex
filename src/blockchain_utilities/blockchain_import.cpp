@@ -42,6 +42,7 @@
 #include "cryptonote_basic/cryptonote_format_utils.h"
 #include "serialization/binary_utils.h"
 #include "cryptonote_core/cryptonote_core.h"
+#include "cryptonote_core/token_history_utils.h"
 #include "cryptonote_core/uptime_proof.h"
 #include "common/hex.h"
 
@@ -454,6 +455,21 @@ int import_from_file(cryptonote::core& core, const fs::path& import_file_path, u
           {
             uint64_t long_term_block_weight = core.get_blockchain_storage().get_next_long_term_block_weight(block_weight);
             core.get_blockchain_storage().get_db().add_block(std::make_pair(b, block_to_blob(b)), block_weight, long_term_block_weight, cumulative_difficulty, coins_generated, txs);
+
+            // This path writes below the layer where Blockchain::add_new_block
+            // persists token registry state and its per-height undo records.
+            // Replay them here, or the imported database holds indexed token
+            // outputs while the registry says the tokens do not exist.
+            const uint64_t block_height = h - 1;
+            if (core.get_blockchain_storage().get_network_version(block_height) >= feature::PRIVACY_TOKENS)
+            {
+              // Token tx_extra fields only parse while this is on; the verified
+              // path flips it when block acceptance crosses the fork.
+              set_token_tx_extra_fields_enabled(true);
+              std::string token_reason;
+              if (!apply_tokens_from_block(core.get_blockchain_storage().get_db(), block_height, archived_txs, &token_reason))
+                throw std::runtime_error("failed to apply token operations: " + token_reason);
+            }
           }
           catch (const std::exception& e)
           {

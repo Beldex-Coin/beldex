@@ -2665,15 +2665,20 @@ namespace cryptonote::rpc {
   };
 
   /// RPC: daemon/get_token_list
-  /// Returns the list of all registered token IDs on the chain.
-  /// Output: token_ids (array of hex strings)
+  /// Returns one page of the registered token IDs on the chain, in a stable
+  /// (key-sorted) order. Page through with `offset` until `total_count` is
+  /// reached.
+  /// Output: token_ids (array of hex strings), total_count
   struct GET_TOKEN_LIST : PUBLIC
   {
     static constexpr auto names() { return NAMES("get_token_list"); }
 
+    /// Server-side cap on `count`: a larger request is clamped to this.
+    static constexpr uint64_t MAX_COUNT = 1000;
+
     struct request_parameters {
       uint64_t offset = 0;   ///< Pagination offset
-      uint64_t count  = 100; ///< Maximum number of results
+      uint64_t count  = 100; ///< Maximum number of results, clamped to MAX_COUNT
     } request;
   };
 
