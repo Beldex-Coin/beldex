@@ -3907,30 +3907,35 @@ namespace cryptonote::rpc {
     // Token state is much larger than an id, so bound a page that carries it.
     const uint64_t count = req.include_info ? std::min(req.count, GET_TOKEN_LIST::MAX_INFO_COUNT) : req.count;
 
-    uint64_t total_count = 0;
-    auto ids = filter_owner ? db.get_token_ids_by_owner(owner, offset, count, total_count)
-                            : db.get_all_token_ids();
-    uint64_t first = 0;
-    uint64_t end = ids.size();
-    if (!filter_owner)
-    {
-      total_count = ids.size();
-      first = std::min(offset, total_count);
-      end = first + std::min(count, total_count - first);
-    }
+    // There is no owner index in the database: the owner lives in each token's
+    // state, so an owner filter loads the state of every token and matches it
+    // here. offset/count/total_count apply to the matching tokens.
+    const auto all_ids = db.get_all_token_ids();
 
     nlohmann::json token_ids = nlohmann::json::array();
     nlohmann::json tokens = nlohmann::json::array();
-    for (uint64_t i = first; i < end; ++i)
+    uint64_t total_count = 0;
+    for (const auto& id : all_ids)
     {
-      const auto& id = ids[i];
+      // Without an owner filter every id matches, so the state is only needed
+      // for the ids inside the requested page.
+      const bool in_page = total_count >= offset && total_count - offset < count;
+      cryptonote::token_consensus_state state{};
+      if (filter_owner || (req.include_info && in_page))
+      {
+        std::string reason;
+        if (!cryptonote::load_token_state(db, id, state, reason))
+          throw rpc_error{ERROR_INTERNAL, "Failed to load token state for " + tools::type_to_hex(id) + ": " + reason};
+        if (filter_owner && state.descriptor.owner != owner)
+          continue;
+      }
+      ++total_count;
+      if (!in_page)
+        continue;
+
       std::string id_hex = tools::type_to_hex(id);
       if (req.include_info)
       {
-        cryptonote::token_consensus_state state{};
-        std::string reason;
-        if (!cryptonote::load_token_state(db, id, state, reason))
-          throw rpc_error{ERROR_INTERNAL, "Failed to load token state for " + id_hex + ": " + reason};
         tokens.push_back({
           {"token_id",           id_hex},
           {"ticker",             state.descriptor.ticker},
