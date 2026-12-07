@@ -12939,6 +12939,18 @@ std::vector<wallet2::pending_tx> wallet2::create_token_burn_tx(
                                subaddr_indices, tx_params);
 }
 // ─────────────────────────────────────────────────────────────────────────────
+void wallet2::check_fee_subtractable_destinations(const std::vector<cryptonote::tx_destination_entry>& dsts,
+    const unique_index_container& subtract_fee_from_outputs)
+{
+  for (const uint32_t index : subtract_fee_from_outputs)
+  {
+    THROW_WALLET_EXCEPTION_IF(index >= dsts.size(), error::subtract_fee_from_bad_index, index);
+    // the fee is a BDX amount: taking it out of a token amount would shrink the token
+    // payment by an unrelated number and leave the fee itself unfunded
+    THROW_WALLET_EXCEPTION_IF(dsts[index].token_id != crypto::null_tid, error::subtract_fee_from_token_dest, index);
+  }
+}
+//----------------------------------------------------------------------------------------------------
 std::vector<wallet2::pending_tx> wallet2::create_transactions_2(std::vector<cryptonote::tx_destination_entry> dsts, const size_t fake_outs_count, const uint64_t unlock_time, uint32_t priority, const std::vector<uint8_t>& extra_base, uint32_t subaddr_account, std::set<uint32_t> subaddr_indices, beldex_construct_tx_params &tx_params, const unique_index_container& subtract_fee_from_outputs)
 {
   tx_params.nettype = m_nettype;
@@ -13135,9 +13147,8 @@ std::vector<wallet2::pending_tx> wallet2::create_transactions_2(std::vector<cryp
   // throw if attempting a transaction with no destinations
   THROW_WALLET_EXCEPTION_IF(dsts.empty(), error::zero_destination);
 
-  // throw if subtract_fee_from_outputs has a bad index
-  THROW_WALLET_EXCEPTION_IF(subtract_fee_from_outputs.size() && *subtract_fee_from_outputs.crbegin() >= dsts.size(),
-    error::subtract_fee_from_bad_index, *subtract_fee_from_outputs.crbegin());
+  // throw if subtract_fee_from_outputs has a bad index or names a token destination
+  check_fee_subtractable_destinations(dsts, subtract_fee_from_outputs);
 
   // throw if subtract_fee_from_outputs is enabled and we have too many outputs to fit into one tx
   THROW_WALLET_EXCEPTION_IF(subtract_fee_from_outputs.size() && dsts.size() > cryptonote::TX_BULLETPROOF_MAX_OUTPUTS - 1,

@@ -923,6 +923,11 @@ private:
     // Totals of what a set of pending transactions sends, split by asset:
     // `native` is BDX, `tokens` holds one total per token id. Change is not
     // counted. Amounts of different assets are never added together.
+    // Throws unless every destination the fee is to be subtracted from exists and
+    // receives BDX. The fee is paid in BDX, so it cannot come out of a token amount.
+    static void check_fee_subtractable_destinations(const std::vector<cryptonote::tx_destination_entry>& dsts,
+        const unique_index_container& subtract_fee_from_outputs);
+
     static void get_pending_amounts_by_asset(const std::vector<pending_tx>& ptx_vector, uint64_t& native,
         std::map<crypto::token_id, uint64_t>& tokens);
     std::optional<uint8_t> get_verified_token_decimal_point(const crypto::token_id& token_id) const;

@@ -118,3 +118,47 @@ TEST(WalletPendingAmounts, bdx_only_transaction_has_no_token_totals)
   EXPECT_EQ(native, 25u);
   EXPECT_TRUE(tokens.empty());
 }
+
+// "Subtract the fee from this destination" only makes sense for a BDX
+// destination: the fee is BDX and must never be taken out of a token amount.
+namespace
+{
+  cryptonote::tx_destination_entry fee_test_dest(uint64_t amount, const crypto::token_id& tid)
+  {
+    cryptonote::tx_destination_entry d{};
+    d.amount = amount;
+    d.token_id = tid;
+    return d;
+  }
+}
+
+TEST(WalletSubtractFee, bdx_destinations_are_accepted)
+{
+  const auto token = crypto::rand<crypto::token_id>();
+  const std::vector<cryptonote::tx_destination_entry> dsts{
+      fee_test_dest(5, crypto::null_tid), fee_test_dest(1000, token), fee_test_dest(7, crypto::null_tid)};
+
+  EXPECT_NO_THROW(tools::wallet2::check_fee_subtractable_destinations(dsts, {}));
+  EXPECT_NO_THROW(tools::wallet2::check_fee_subtractable_destinations(dsts, {0}));
+  EXPECT_NO_THROW(tools::wallet2::check_fee_subtractable_destinations(dsts, {0, 2}));
+}
+
+TEST(WalletSubtractFee, token_destination_is_refused)
+{
+  const auto token = crypto::rand<crypto::token_id>();
+  const std::vector<cryptonote::tx_destination_entry> dsts{
+      fee_test_dest(5, crypto::null_tid), fee_test_dest(1000, token)};
+
+  EXPECT_THROW(tools::wallet2::check_fee_subtractable_destinations(dsts, {1}),
+      tools::error::subtract_fee_from_token_dest);
+  // "all" on a mixed transfer names the token destination too
+  EXPECT_THROW(tools::wallet2::check_fee_subtractable_destinations(dsts, {0, 1}),
+      tools::error::subtract_fee_from_token_dest);
+}
+
+TEST(WalletSubtractFee, bad_index_is_refused)
+{
+  const std::vector<cryptonote::tx_destination_entry> dsts{fee_test_dest(5, crypto::null_tid)};
+  EXPECT_THROW(tools::wallet2::check_fee_subtractable_destinations(dsts, {1}),
+      tools::error::subtract_fee_from_bad_index);
+}
