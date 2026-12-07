@@ -2167,7 +2167,11 @@ PendingTransaction *WalletImpl::createSweepAllTransaction(std::optional<std::str
         std::string extra_nonce;
         std::optional<crypto::token_id> requested_token_id;
         const bool native_only = is_native_sweep_request(token_id);
-        if (token_id && !native_only) {
+        // tokens are swept together with BDX only on an explicit "all"/"all_assets":
+        // a sweep that does not mention tokens must keep meaning BDX only
+        const bool sweep_all_tokens = token_id &&
+                (*token_id == "all" || *token_id == "ALL" || *token_id == "all_assets");
+        if (token_id && !native_only && !sweep_all_tokens) {
             crypto::token_id parsed_token_id = crypto::null_tid;
             if (!tools::hex_to_type(*token_id, parsed_token_id)) {
                 setStatusError(tr("Invalid token id"));
@@ -2176,9 +2180,9 @@ PendingTransaction *WalletImpl::createSweepAllTransaction(std::optional<std::str
             requested_token_id = parsed_token_id;
         }
         const auto selection_mode =
-                requested_token_id ? tools::wallet2::sweep_selection_mode::native_only :
-                (native_only ? tools::wallet2::sweep_selection_mode::native_only :
-                               tools::wallet2::sweep_selection_mode::native_and_all_tokens);
+                (!requested_token_id && sweep_all_tokens)
+                    ? tools::wallet2::sweep_selection_mode::native_and_all_tokens
+                    : tools::wallet2::sweep_selection_mode::native_only;
 
         std::string addr = dst_addr ? *dst_addr : w->get_subaddress_as_str({0, 0});
         if (!cryptonote::get_account_address_from_str(info, w->nettype(), addr)){

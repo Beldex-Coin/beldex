@@ -402,6 +402,7 @@ KV_SERIALIZE_MAP_CODE_BEGIN(SWEEP_ALL::request)
   KV_SERIALIZE_OPT(do_not_relay, false)
   KV_SERIALIZE_OPT(get_tx_hex, false)
   KV_SERIALIZE_OPT(get_tx_metadata, false)
+  KV_SERIALIZE_OPT(sweep_tokens, false)
 KV_SERIALIZE_MAP_CODE_END()
 
 

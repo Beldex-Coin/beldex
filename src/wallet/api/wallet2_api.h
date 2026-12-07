@@ -949,8 +949,8 @@ struct Wallet
     /*!
      * \brief createSweepAllTransaction creates transaction for self
      * \param token_id          optional sweep mode selector:
-     *                          - omitted/nullopt: sweep native BDX and all tokens
-     *                          - "BDX"/"native"/"": sweep native BDX only
+     *                          - omitted/nullopt or "BDX"/"native"/"": sweep native BDX only
+     *                          - "all"/"all_assets": sweep native BDX and all tokens
      *                          - token hex id: sweep that token only
      * \param dst_addr          optional destination address:
      *                          - omitted/nullopt: sweep back to the source wallet primary address

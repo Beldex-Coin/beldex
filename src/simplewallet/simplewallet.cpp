@@ -376,11 +376,11 @@ namespace
   const char* USAGE_TRANSFER("transfer [index=<N1>[,<N2>,...]] [flash|unimportant] (<URI> | <tokenid:address> <amount>) [subtractfeefrom=<D0>[,<D1>,all,...]] [<payment_id>]");
   const char* USAGE_LOCKED_TRANSFER("locked_transfer [index=<N1>[,<N2>,...]] [<priority>] (<URI> | <addr> <amount>) <lockblocks> [<payment_id (obsolete)>]");
   const char* USAGE_LOCKED_SWEEP_ALL("locked_sweep_all [index=<N1>[,<N2>,...] | index=all] [<priority>] [<address|bdx:address|token_id:address>] <lockblocks> [<payment_id (obsolete)>]");
-  const char* USAGE_SWEEP_ALL("sweep_all [index=<N1>[,<N2>,...] | index=all] [flash|unimportant] [outputs=<N>] [<address|bdx:address|token_id:address> [<payment_id (obsolete)>]]");
+  const char* USAGE_SWEEP_ALL("sweep_all [index=<N1>[,<N2>,...] | index=all] [flash|unimportant] [outputs=<N>] [all_assets] [<address|bdx:address|token_id:address> [<payment_id (obsolete)>]]");
   const char* USAGE_SWEEP_BELOW("sweep_below <amount_threshold> [index=<N1>[,<N2>,...]] [flash|unimportant] [<address|bdx:address|token_id:address> [<payment_id (obsolete)>]]");
   const char* USAGE_SWEEP_SINGLE("sweep_single [flash|unimportant] [outputs=<N>] <key_image> <address|bdx:address|token_id:address> [<payment_id (obsolete)>]");
   const char* USAGE_SWEEP_UNMIXABLE("sweep_unmixable [<token_id>]");
-  const char* USAGE_SWEEP_ACCOUNT("sweep_account <account> [index=<N1>[,<N2>,...] | index=all] [<priority>] [<ring_size>] [outputs=<N>] <address|bdx:address|token_id:address> [<payment_id (obsolete)>]");
+  const char* USAGE_SWEEP_ACCOUNT("sweep_account <account> [index=<N1>[,<N2>,...] | index=all] [<priority>] [<ring_size>] [outputs=<N>] [all_assets] <address|bdx:address|token_id:address> [<payment_id (obsolete)>]");
   const char* USAGE_SIGN_TRANSFER("sign_transfer [export_raw]");
   const char* USAGE_SET_LOG("set_log <level>|{+,-,}<categories>");
   const char* USAGE_ACCOUNT("account\n"
@@ -6648,7 +6648,7 @@ bool simple_wallet::locked_transfer(const std::vector<std::string> &args_)
 //----------------------------------------------------------------------------------------------------
 bool simple_wallet::locked_sweep_all(const std::vector<std::string> &args_)
 {
-  return sweep_main(m_current_subaddress_account, 0, Transfer::Locked, args_, true);
+  return sweep_main(m_current_subaddress_account, std::nullopt, Transfer::Locked, args_, true);
 }
 //----------------------------------------------------------------------------------------------------
 bool simple_wallet::register_master_node(const std::vector<std::string> &args_)
@@ -9016,12 +9016,12 @@ bool simple_wallet::sweep_main_internal(sweep_type_t sweep_type, std::vector<too
   return true;
 }
 
-bool simple_wallet::sweep_main(uint32_t account, uint64_t below, Transfer transfer_type, const std::vector<std::string> &args_, bool plain_address_sweeps_all_tokens)
+bool simple_wallet::sweep_main(uint32_t account, std::optional<std::string> below_str, Transfer transfer_type, const std::vector<std::string> &args_, bool allow_all_assets)
 {
   CHECK_IF_BACKGROUND_SYNCING("cannot sweep");
-  auto print_usage = [this, account, below]()
+  auto print_usage = [this, account, &below_str]()
   {
-    if (below)
+    if (below_str)
     {
       PRINT_USAGE(USAGE_SWEEP_BELOW);
     }
@@ -9114,6 +9114,22 @@ bool simple_wallet::sweep_main(uint32_t account, uint64_t below, Transfer transf
     }
   }
 
+  // By default a sweep moves BDX only; tokens are swept together with BDX only on an
+  // explicit "all_assets", so integrations and habits from before the token fork keep
+  // their meaning and token dust cannot change what a plain sweep does
+  bool sweep_all_tokens = false;
+  if (!local_args.empty() && local_args[0] == "all_assets")
+  {
+    if (!allow_all_assets)
+    {
+      fail_msg_writer() << tr("all_assets is not supported for this command");
+      print_usage();
+      return true;
+    }
+    sweep_all_tokens = true;
+    local_args.erase(local_args.begin());
+  }
+
   std::vector<uint8_t> extra;
   if (local_args.size() >= 2)
   {
@@ -9149,6 +9165,35 @@ bool simple_wallet::sweep_main(uint32_t account, uint64_t below, Transfer transf
   if (parsed_token_id != crypto::null_tid)
     requested_token_id = parsed_token_id;
 
+  if (sweep_all_tokens && address_mode != token_prefixed_address_mode::plain_address)
+  {
+    fail_msg_writer() << tr("all_assets cannot be combined with an asset-prefixed address");
+    print_usage();
+    return true;
+  }
+
+  // Scale the sweep_below threshold by the asset it applies to: BDX decimals for a native
+  // sweep, the token's chain-verified decimal point for a token sweep. The verified
+  // registration is the only trusted source for token decimals, never the daemon.
+  uint64_t below = 0;
+  if (below_str)
+  {
+    if (requested_token_id)
+    {
+      std::string err;
+      if (!m_wallet->parse_verified_token_amount(*requested_token_id, *below_str, below, err))
+      {
+        fail_msg_writer() << tr("invalid amount threshold: ") << err;
+        return true;
+      }
+    }
+    else if (!cryptonote::parse_amount(below, *below_str))
+    {
+      fail_msg_writer() << tr("invalid amount threshold");
+      return true;
+    }
+  }
+
   cryptonote::address_parse_info info;
   if (!cryptonote::get_account_address_from_str(info, m_wallet->nettype(), parsed_address))
   {
@@ -9173,7 +9218,7 @@ bool simple_wallet::sweep_main(uint32_t account, uint64_t below, Transfer transf
   try
   {
     const auto selection_mode =
-        plain_address_sweeps_all_tokens && address_mode == token_prefixed_address_mode::plain_address
+        sweep_all_tokens && address_mode == token_prefixed_address_mode::plain_address
             ? tools::wallet2::sweep_selection_mode::native_and_all_tokens
             : tools::wallet2::sweep_selection_mode::native_only;
     auto ptx_vector = m_wallet->create_transactions_all(below, info.address, info.is_subaddress, outputs, cryptonote::TX_OUTPUT_DECOYS, unlock_block /* unlock_time */, priority, extra, account, subaddr_indices, requested_token_id, cryptonote::txtype::standard, selection_mode);
@@ -9303,7 +9348,7 @@ bool simple_wallet::sweep_single(const std::vector<std::string> &args_)
 bool simple_wallet::sweep_all(const std::vector<std::string> &args_)
 {
   CHECK_IF_BACKGROUND_SYNCING("cannot sweep");
-  return sweep_main(m_current_subaddress_account, 0, Transfer::Normal, args_, true);
+  return sweep_main(m_current_subaddress_account, std::nullopt, Transfer::Normal, args_, true);
 }
 //----------------------------------------------------------------------------------------------------
 bool simple_wallet::sweep_account(const std::vector<std::string> &args_)
@@ -9323,25 +9368,21 @@ bool simple_wallet::sweep_account(const std::vector<std::string> &args_)
   }
   local_args.erase(local_args.begin());
 
-  sweep_main(account, 0, Transfer::Normal, local_args, true);
+  sweep_main(account, std::nullopt, Transfer::Normal, local_args, true);
   return true;
 }
 //----------------------------------------------------------------------------------------------------
 bool simple_wallet::sweep_below(const std::vector<std::string> &args_)
 {
   CHECK_IF_BACKGROUND_SYNCING("cannot sweep");
-  uint64_t below = 0;
   if (args_.size() < 1)
   {
     fail_msg_writer() << tr("missing threshold amount");
     return true;
   }
-  if (!cryptonote::parse_amount(below, args_[0]))
-  {
-    fail_msg_writer() << tr("invalid amount threshold");
-    return true;
-  }
-  return sweep_main(m_current_subaddress_account, below, Transfer::Normal, std::vector<std::string>(++args_.begin(), args_.end()));
+  // the threshold is parsed inside sweep_main, where the swept asset (and with it the
+  // decimal point the amount must be scaled by) is known
+  return sweep_main(m_current_subaddress_account, args_[0], Transfer::Normal, std::vector<std::string>(++args_.begin(), args_.end()));
 }
 //----------------------------------------------------------------------------------------------------
 bool simple_wallet::accept_loaded_tx(const std::function<size_t()> get_num_txes, const std::function<const wallet::tx_construction_data&(size_t)> &get_tx, const std::string &extra_message)
