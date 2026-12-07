@@ -367,6 +367,23 @@ void setup_cursor(const MDB_dbi& db, MDB_cursor*& cursor, MDB_txn* txn)
   }
 }
 
+// Write cursor for a function that runs either inside the block/batch write
+// txn or, when none is open, in a txn of its own. Only a cursor on the shared
+// write txn may go into the cursor cache: that cache is reset when the shared
+// txn starts and ends. A cursor on a function-local txn is freed by LMDB when
+// that txn commits or aborts, so it is handed back uncached and must not be
+// closed or kept by the caller.
+MDB_cursor* write_cursor(const MDB_dbi& db, MDB_cursor*& cached, MDB_txn* txn, bool shared_txn)
+{
+  if (shared_txn) {
+    setup_cursor(db, cached, txn);
+    return cached;
+  }
+  MDB_cursor* local = nullptr;
+  setup_cursor(db, local, txn);
+  return local;
+}
+
 void setup_rcursor(const MDB_dbi& db, MDB_cursor*& cursor, MDB_txn* txn, bool* rflag, bool using_wcursor)
 {
   if (!cursor) {
@@ -6639,12 +6656,11 @@ void BlockchainLMDB::set_token_history(const crypto::token_id& token_id, const s
   check_open();
 
   TXN_BLOCK_PREFIX(0);
-  mdb_txn_cursors *m_cursors = &m_wcursors;
-  setup_cursor(m_token_histories, m_cur_token_histories, *txn_ptr);
+  MDB_cursor* cur = write_cursor(m_token_histories, m_wcursors.token_histories, *txn_ptr, txn_ptr == m_write_txn);
 
   MDB_val key{sizeof(token_id), (void*)&token_id};
   MDB_val_sized(blob, data);
-  int result = mdb_cursor_put(m_cur_token_histories, &key, &blob, 0);
+  int result = mdb_cursor_put(cur, &key, &blob, 0);
   if (result)
     throw0(DB_ERROR(lmdb_error("Failed to write token history to db transaction: ", result)));
 
@@ -6684,17 +6700,16 @@ bool BlockchainLMDB::remove_token_history(const crypto::token_id& token_id)
   check_open();
 
   TXN_BLOCK_PREFIX(0);
-  mdb_txn_cursors *m_cursors = &m_wcursors;
-  setup_cursor(m_token_histories, m_cur_token_histories, *txn_ptr);
+  MDB_cursor* cur = write_cursor(m_token_histories, m_wcursors.token_histories, *txn_ptr, txn_ptr == m_write_txn);
 
   MDB_val key{sizeof(token_id), (void*)&token_id};
-  int result = mdb_cursor_get(m_cur_token_histories, &key, nullptr, MDB_SET_KEY);
+  int result = mdb_cursor_get(cur, &key, nullptr, MDB_SET_KEY);
   if (result == MDB_NOTFOUND)
     return false;
   if (result != MDB_SUCCESS)
     throw0(DB_ERROR(lmdb_error("Error finding token history to remove: ", result)));
 
-  result = mdb_cursor_del(m_cur_token_histories, 0);
+  result = mdb_cursor_del(cur, 0);
   if (result != MDB_SUCCESS)
     throw0(DB_ERROR(lmdb_error("Error removing token history: ", result)));
 
@@ -6777,12 +6792,11 @@ void BlockchainLMDB::set_token_undo(uint64_t height, const std::string& data)
   check_open();
 
   TXN_BLOCK_PREFIX(0);
-  mdb_txn_cursors *m_cursors = &m_wcursors;
-  setup_cursor(m_token_undo, m_cur_token_undo, *txn_ptr);
+  MDB_cursor* cur = write_cursor(m_token_undo, m_wcursors.token_undo, *txn_ptr, txn_ptr == m_write_txn);
 
   MDB_val key{sizeof(height), (void*)&height};
   MDB_val_sized(blob, data);
-  int result = mdb_cursor_put(m_cur_token_undo, &key, &blob, 0);
+  int result = mdb_cursor_put(cur, &key, &blob, 0);
   if (result)
     throw0(DB_ERROR(lmdb_error("Failed to write token undo to db transaction: ", result)));
 
@@ -6817,17 +6831,16 @@ bool BlockchainLMDB::del_token_undo(uint64_t height)
   check_open();
 
   TXN_BLOCK_PREFIX(0);
-  mdb_txn_cursors *m_cursors = &m_wcursors;
-  setup_cursor(m_token_undo, m_cur_token_undo, *txn_ptr);
+  MDB_cursor* cur = write_cursor(m_token_undo, m_wcursors.token_undo, *txn_ptr, txn_ptr == m_write_txn);
 
   MDB_val key{sizeof(height), (void*)&height};
-  int result = mdb_cursor_get(m_cur_token_undo, &key, nullptr, MDB_SET_KEY);
+  int result = mdb_cursor_get(cur, &key, nullptr, MDB_SET_KEY);
   if (result == MDB_NOTFOUND)
     return false;
   if (result != MDB_SUCCESS)
     throw0(DB_ERROR(lmdb_error("Error finding token undo to remove: ", result)));
 
-  result = mdb_cursor_del(m_cur_token_undo, 0);
+  result = mdb_cursor_del(cur, 0);
   if (result != MDB_SUCCESS)
     throw0(DB_ERROR(lmdb_error("Error removing token undo: ", result)));
 

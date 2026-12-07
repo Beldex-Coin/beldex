@@ -3906,19 +3906,76 @@ namespace cryptonote::rpc {
     auto& req  = req_resp.request;
     auto& resp = req_resp.response;
 
-    auto& db = m_core.get_blockchain_storage().get_db();
+    const bool filter_owner = !req.owner.empty();
+    crypto::public_key owner{};
+    if (filter_owner && (req.owner.size() != 64 || !oxenc::is_hex(req.owner) || !tools::hex_to_type(req.owner, owner)))
+      throw rpc_error{ERROR_WRONG_PARAM, "owner must be a 64-character hex public key"};
 
-    // This endpoint is public: clamp the page size and let the database do
-    // only the work the page needs instead of materializing every token id.
+    auto& db = m_core.get_blockchain_storage().get_db();
+    cryptonote::db_rtxn_guard snapshot{db};
+    const uint64_t offset = req.offset;
+    // This endpoint is public: clamp the page size, whatever the page carries.
     const uint64_t count = std::min(req.count, GET_TOKEN_LIST::MAX_COUNT);
-    uint64_t total_count = 0;
-    const auto page = db.get_token_ids_paged(req.offset, count, total_count);
 
     nlohmann::json token_ids = nlohmann::json::array();
-    for (const auto& id : page)
-      token_ids.push_back(tools::type_to_hex(id));
+    nlohmann::json tokens = nlohmann::json::array();
+    uint64_t total_count = 0;
+
+    const auto load_state = [&db](const crypto::token_id& id) {
+      cryptonote::token_consensus_state state{};
+      std::string reason;
+      if (!cryptonote::load_token_state(db, id, state, reason))
+        throw rpc_error{ERROR_INTERNAL, "Failed to load token state for " + tools::type_to_hex(id) + ": " + reason};
+      return state;
+    };
+    const auto add_to_page = [&](const crypto::token_id& id, const cryptonote::token_consensus_state& state) {
+      std::string id_hex = tools::type_to_hex(id);
+      if (req.include_info)
+      {
+        tokens.push_back({
+          {"token_id",           id_hex},
+          {"ticker",             state.descriptor.ticker},
+          {"full_name",          state.descriptor.full_name},
+          {"owner",              tools::type_to_hex(state.descriptor.owner)},
+          {"current_supply",     state.current_supply},
+          {"total_max_supply",   state.total_max_supply},
+          {"total_minted",       state.total_minted},
+          {"remaining_mintable", state.total_max_supply > state.total_minted
+              ? state.total_max_supply - state.total_minted : 0},
+          {"decimal_point",      state.descriptor.decimal_point},
+          {"meta_info",          state.descriptor.meta_info},
+        });
+      }
+      token_ids.push_back(std::move(id_hex));
+    };
+
+    if (!filter_owner)
+    {
+      // Every token matches: let the database do only the work the page needs
+      // instead of materializing every token id.
+      for (const auto& id : db.get_token_ids_paged(offset, count, total_count))
+        add_to_page(id, req.include_info ? load_state(id) : cryptonote::token_consensus_state{});
+    }
+    else
+    {
+      // There is no owner index in the database: the owner lives in each
+      // token's state, so an owner filter loads the state of every token and
+      // matches it here. offset/count/total_count apply to the matching tokens.
+      for (const auto& id : db.get_all_token_ids())
+      {
+        const auto state = load_state(id);
+        if (state.descriptor.owner != owner)
+          continue;
+        const bool in_page = total_count >= offset && total_count - offset < count;
+        ++total_count;
+        if (in_page)
+          add_to_page(id, state);
+      }
+    }
 
     resp["token_ids"]    = std::move(token_ids);
+    if (req.include_info)
+      resp["tokens"]     = std::move(tokens);
     resp["total_count"]  = total_count;
     resp["status"]       = STATUS_OK;
   }

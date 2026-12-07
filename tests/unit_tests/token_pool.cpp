@@ -19,6 +19,24 @@ struct tx_pool_test_access
   {
     return pool.have_duplicated_non_standard_tx(tx, feature::PRIVACY_TOKENS);
   }
+  // Records `id` as flash-approved without building quorum signatures: the
+  // flash list is only a txid -> flash data map.
+  static void flash_approved(tx_memory_pool& pool, const crypto::hash& id)
+  {
+    auto lock = pool.flash_unique_lock();
+    pool.m_flashes[id] = std::make_shared<flash_tx>(1, id);
+  }
+  static bool in_flash_list(const tx_memory_pool& pool, const crypto::hash& id)
+  {
+    auto lock = pool.flash_shared_lock();
+    return pool.has_flash(id);
+  }
+  // The pass that drops flashes mined into immutable blocks; it is the only
+  // place the flash list is pruned.
+  static void prune_flash_list(const tx_memory_pool& pool)
+  {
+    pool.get_flash_hashes_and_mined_heights();
+  }
 };
 }
 namespace {
@@ -165,6 +183,30 @@ TEST_F(TokenPool, StaleTokenOpsAreEvictedOnNewBlockReleasingTheSlot)
   EXPECT_FALSE(tx_pool_test_access::duplicate(pool, tx(2, 1, 3)));
   // ...while the kept_by_block op survives and token 2's slot stays held.
   EXPECT_TRUE(tx_pool_test_access::duplicate(pool, tx(2, 2, 3)));
+}
+
+// A flash-approved token operation that a new block invalidates is evicted
+// from the pool like any other stale op. Its flash list entry has to go with
+// it: the tx will never be mined, so the pass that prunes mined flashes never
+// removes it, and a leftover entry makes the node refuse the tx as an
+// already-known flash until it restarts.
+TEST_F(TokenPool, EvictedStaleTokenOpLeavesTheFlashList)
+{
+  const auto stale = insert(tx(1, 1, 1), 1, /*verified=*/true, /*kept_by_block=*/false);
+  tx_pool_test_access::flash_approved(pool, stale);
+  ASSERT_TRUE(tx_pool_test_access::in_flash_list(pool, stale));
+
+  block blk{};
+  blk.major_version = feature::PRIVACY_TOKENS;
+  blk.miner_tx.vin.emplace_back(txin_gen{101});
+  ASSERT_TRUE(pool.on_blockchain_inc(blk));
+
+  // The op is out of the pool...
+  ASSERT_EQ(pool.get_transactions_count(), 0);
+  // ...so it must be out of the flash list too, also after the regular prune.
+  EXPECT_FALSE(tx_pool_test_access::in_flash_list(pool, stale));
+  tx_pool_test_access::prune_flash_list(pool);
+  EXPECT_FALSE(tx_pool_test_access::in_flash_list(pool, stale));
 }
 
 TEST_F(TokenPool, SameTokenPairsConflictExceptBurnsIncludingReorgRestores)

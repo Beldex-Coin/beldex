@@ -971,6 +971,47 @@ TEST_F(TokenSecurity, MalformedPointsAreRejectedWithoutThrowing)
 
 // A tx with token outputs may have at most TX_BULLETPROOF_PLUS_MAX_OUTPUTS
 // outputs in total, native and token together.
+// The token writers open a txn of their own when no block/batch write txn is
+// open. A cursor on such a txn dies with it, so repeated standalone calls must
+// each get a fresh cursor instead of reusing a cached one.
+TEST_F(TokenSecurity, TokenWritersWorkRepeatedlyWithoutAWriteTxn)
+{
+  BlockchainDB& bdb = db;
+  crypto::token_id other = id;
+  other.data[0] ^= 1;
+
+  bdb.set_token_history(id, "first");
+  bdb.set_token_history(other, "second");
+  bdb.set_token_undo(7, "undo-7");
+  bdb.set_token_undo(8, "undo-8");
+
+  std::string data;
+  ASSERT_TRUE(bdb.get_token_history(id, data));
+  EXPECT_EQ(data, "first");
+  ASSERT_TRUE(bdb.get_token_history(other, data));
+  EXPECT_EQ(data, "second");
+  ASSERT_TRUE(bdb.get_token_undo(8, data));
+  EXPECT_EQ(data, "undo-8");
+
+  EXPECT_TRUE(bdb.remove_token_history(id));
+  EXPECT_FALSE(bdb.remove_token_history(id));
+  EXPECT_TRUE(bdb.remove_token_history(other));
+  EXPECT_TRUE(bdb.del_token_undo(7));
+  EXPECT_FALSE(bdb.del_token_undo(7));
+  EXPECT_TRUE(bdb.del_token_undo(8));
+  EXPECT_FALSE(bdb.token_exists(id));
+
+  // A later block write txn still gets a working cached cursor.
+  {
+    db_wtxn_guard guard(&db);
+    bdb.set_token_history(id, "in-block");
+    bdb.set_token_history(other, "in-block-2");
+    guard.stop();
+  }
+  ASSERT_TRUE(bdb.get_token_history(other, data));
+  EXPECT_EQ(data, "in-block-2");
+}
+
 TEST(TokenOutputLimit, TooManyOutputsRejectedBeforeAnyProofIsRead)
 {
   const size_t max = TX_BULLETPROOF_PLUS_MAX_OUTPUTS;

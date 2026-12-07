@@ -2666,9 +2666,16 @@ namespace cryptonote::rpc {
 
   /// RPC: daemon/get_token_list
   /// Returns one page of the registered token IDs on the chain, in a stable
-  /// (key-sorted) order. Page through with `offset` until `total_count` is
-  /// reached.
-  /// Output: token_ids (array of hex strings), total_count
+  /// (key-sorted) order, optionally only those owned by one key and
+  /// optionally with each token's state. Page through with `offset` until
+  /// `total_count` is reached.
+  /// Input:  offset, count (pagination over the matching tokens; count is
+  ///         clamped to MAX_COUNT),
+  ///         owner (optional hex spend public key: only tokens it owns),
+  ///         include_info (optional: also return `tokens`)
+  /// Output: token_ids (array of hex strings), total_count (number of
+  ///         matching tokens, before pagination), and with include_info
+  ///         tokens (array of objects with the get_token_info fields)
   struct GET_TOKEN_LIST : PUBLIC
   {
     static constexpr auto names() { return NAMES("get_token_list"); }
@@ -2677,8 +2684,10 @@ namespace cryptonote::rpc {
     static constexpr uint64_t MAX_COUNT = 1000;
 
     struct request_parameters {
-      uint64_t offset = 0;   ///< Pagination offset
-      uint64_t count  = 100; ///< Maximum number of results, clamped to MAX_COUNT
+      uint64_t offset = 0;        ///< Pagination offset
+      uint64_t count  = 100;      ///< Maximum number of results, clamped to MAX_COUNT
+      std::string owner;          ///< Optional: hex-encoded owner spend public key to filter by
+      bool include_info = false;  ///< Optional: also return the state of each listed token
     } request;
   };
 
