@@ -82,6 +82,7 @@ add_executable(unit_tests
   token_fees.cpp
   token_coinbase.cpp
   token_security.cpp
+  token_text_json.cpp
   token_proofs.cpp
   token_output_index.cpp
   token_pool.cpp

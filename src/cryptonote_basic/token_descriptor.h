@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <utility>
 
 #include "common/fs.h"
 #include "tx_extra.h"
@@ -32,6 +33,12 @@ namespace cryptonote
   // typo'd byte string that is not even a curve point could never sign at all,
   // locking the token forever.
   bool token_owner_key_ok(const crypto::public_key& owner, std::string& error);
+
+  // How to report a descriptor text field (ticker, full_name, meta_info) that
+  // has not been validated, e.g. one read from a transaction's extra data.
+  // Returns {key, value} when the value is valid UTF-8, and {key + "_hex", hex
+  // of the value} otherwise, so that arbitrary bytes never reach a JSON string.
+  std::pair<std::string, std::string> token_text_field_for_json(std::string_view key, std::string_view value);
 
   bool validate_token_descriptor_for_registration(const token_descriptor_base& descriptor, std::string& error);
   bool load_token_descriptor_from_json(std::string_view data, token_descriptor_base& descriptor, std::string& error, token_descriptor_json_mode mode = token_descriptor_json_mode::registration);

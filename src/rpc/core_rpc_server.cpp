@@ -45,6 +45,7 @@
 #include "crypto/crypto.h"
 #include "cryptonote_basic/hardfork.h"
 #include "cryptonote_basic/tx_extra.h"
+#include "cryptonote_basic/token_descriptor.h"
 #include "cryptonote_config.h"
 #include "cryptonote_core/beldex_name_system.h"
 #include "cryptonote_core/pos.h"
@@ -738,14 +739,23 @@ namespace cryptonote::rpc {
         {
           tdo["descriptor"] = json{
             {"version", x.descriptor.version},
-            {"ticker", x.descriptor.ticker},
-            {"full_name", x.descriptor.full_name},
-            {"meta_info", x.descriptor.meta_info},
             {"owner", tools::type_to_hex(x.descriptor.owner)},
             {"total_max_supply", x.descriptor.total_max_supply},
             {"current_supply", x.descriptor.current_supply},
             {"decimal_point", x.descriptor.decimal_point}
           };
+          // This descriptor may never have been validated (a transaction in
+          // the pool, or one mined before the token fork), so its text fields
+          // can hold any bytes. Bytes that are not valid UTF-8 would make the
+          // whole reply fail to serialize; report those as "<field>_hex".
+          for (const auto& [key, value] : {
+                  std::pair<std::string_view, std::string_view>{"ticker", x.descriptor.ticker},
+                  {"full_name", x.descriptor.full_name},
+                  {"meta_info", x.descriptor.meta_info}})
+          {
+            auto [json_key, json_value] = cryptonote::token_text_field_for_json(key, value);
+            tdo["descriptor"][std::move(json_key)] = std::move(json_value);
+          }
         }
         set("token", std::move(tdo));
       }
