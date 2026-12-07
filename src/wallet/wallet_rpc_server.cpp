@@ -1725,8 +1725,10 @@ namespace tools
       const auto requested_token_id = dsts[0].token_id == crypto::null_tid
           ? std::optional<crypto::token_id>{}
           : std::optional<crypto::token_id>{dsts[0].token_id};
+      // Tokens are swept together with BDX only on explicit request: existing BDX
+      // integrations must keep getting a BDX-only sweep from a plain address
       const auto selection_mode =
-          address_mode == token_prefixed_address_mode::plain_address && !requested_token_id.has_value()
+          req.sweep_tokens && address_mode == token_prefixed_address_mode::plain_address && !requested_token_id.has_value()
               ? wallet2::sweep_selection_mode::native_and_all_tokens
               : wallet2::sweep_selection_mode::native_only;
       std::vector<wallet2::pending_tx> ptx_vector = m_wallet->create_transactions_all(req.below_amount, dsts[0].addr, dsts[0].is_subaddress, req.outputs, cryptonote::TX_OUTPUT_DECOYS, req.unlock_time, priority, extra, req.account_index, subaddr_indices, requested_token_id, cryptonote::txtype::standard, selection_mode);
