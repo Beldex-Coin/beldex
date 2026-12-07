@@ -47,7 +47,7 @@ extern "C" {
 
 #include "rctTypes.h"
 #include "rctOps.h"
-#include "cryptonote_basic/cryptonote_basic.h"  // transaction, tx_out_zyphora (HF21)
+#include "cryptonote_basic/cryptonote_basic.h"  // transaction, tx_out_zyphora (HF22)
 
 //Define this flag when debugging to get additional info on the console
 #ifdef DBG
@@ -79,7 +79,7 @@ namespace rct {
     clsag proveRctCLSAGSimple(const key &, const ctkeyV &, const ctkey &, const key &, const key &, const multisig_kLRki *, key *, key *, unsigned int, hw::device &);
     bool verRctCLSAGSimple(const key &, const clsag &, const ctkeyV &, const key &);
 
-    // HF21: verify all token proofs embedded in a transaction.
+    // HF22: verify all token proofs embedded in a transaction.
     // Called from Blockchain::check_tx_inputs() after the RCT proof checks.
     // Returns true and sets reason="" on success; false with a human-readable
     // reason on any failure.
@@ -88,7 +88,7 @@ namespace rct {
                         const std::vector<rct::keyV>& token_id_rings, // blinded token id ring per input (only populated for txin_zy_input entries)
                         std::string& reason);
 
-    // HF21: 3-layer CLSAG-GGX, the ring signature used by ZY_sig to spend a
+    // HF22: 3-layer CLSAG-GGX, the ring signature used by ZY_sig to spend a
     // tx_out_zyphora. Proves, for one real ring index l, all of:
     //   layer 0 (G): knowledge of the spend key for P[l]            (stealth address)
     //   layer 1 (G): A[l]*8 - pseudo_A = f*G for known f             (amount commitment)
@@ -117,7 +117,7 @@ namespace rct {
                           const key& pseudo_T,
                           const clsag_ggx& sig);
 
-    // HF21: ZY_sig — 3-layer CLSAG-GGX signature for spending a tx_out_zyphora.
+    // HF22: ZY_sig — 3-layer CLSAG-GGX signature for spending a tx_out_zyphora.
     // message                      : transaction prefix hash
     // ring_stealth_addrs           : stealth addresses of all ring members, size = ring_size
     // ring_amount_commitments      : amount commitments of all ring members (canonical, *8)
@@ -212,6 +212,21 @@ namespace rct {
     xmr_amount decodeRctSimple(const rctSig & rv, const key & sk, unsigned int i, key & mask, hw::device &hwdev);
     xmr_amount decodeRctSimple(const rctSig & rv, const key & sk, unsigned int i, hw::device &hwdev);
     key get_pre_clsag_hash(const rctSig &rv, hw::device &hwdev, bool hash_bulletproof_plus = false);
-    key get_hf21_token_proof_message(const cryptonote::transaction& tx, const rct::ctkeyM& rings, hw::device &hwdev);
+    key get_hf22_token_proof_message(const cryptonote::transaction& tx, const rct::ctkeyM& rings, hw::device &hwdev);
+    // The token proofs are part of the transaction hash, and several of them (the
+    // output range proof, and for a mint the surjection and amount-commitment
+    // proofs) are built only from output secrets that the recipient of those
+    // outputs also holds. Unless a key the recipient does not have signs them, the
+    // recipient can replace them with other valid proofs and so change the
+    // transaction hash. These two messages put a hash of the proofs under such a
+    // signature:
+    //  - every ZY_sig (one per token input, made with the spender's key) signs
+    //    get_hf22_token_sig_message: the proof message plus every token proof;
+    //  - the token ownership proof (register, mint, update; made with the owner's
+    //    key) signs get_hf22_token_ownership_message: the prefix hash plus every
+    //    token proof other than the ownership proof itself.
+    // Every transaction that carries token proofs has at least one of the two.
+    key get_hf22_token_sig_message(const key& proof_message, const std::vector<token_proof_v>& token_proofs);
+    key get_hf22_token_ownership_message(const key& prefix_hash, const std::vector<token_proof_v>& token_proofs);
     bool signMultisig(rctSig &rv, const std::vector<unsigned int> &indices, const keyV &k, const multisig_out &msout, const key &secret_key);
 }

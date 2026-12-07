@@ -311,7 +311,7 @@ bool Blockchain::scan_outputkeys_for_indexes(const txin_to_key& tx_in_to_key, vi
   return true;
 }
 //------------------------------------------------------------------
-// HF21: privacy token (zyphora) analogue of scan_outputkeys_for_indexes.
+// HF22: privacy token (zyphora) analogue of scan_outputkeys_for_indexes.
 // Zyphora outputs live in the same amount=0 bucket as native rct outputs;
 // the visitor additionally receives each ring member's blinded_token_id so
 // callers can build the token-id ring needed by ZY_sig verification.
@@ -3303,7 +3303,7 @@ bool Blockchain::check_tx_outputs(const transaction& tx, tx_verification_context
       return false;
     }
 
-    // HF21: validate tx_out_zyphora fields
+    // HF22: validate tx_out_zyphora fields
     if (const auto* zout = std::get_if<tx_out_zyphora>(&o.target))
     {
       if (!crypto::check_key(zout->stealth_address) ||
@@ -3432,7 +3432,7 @@ bool Blockchain::check_tx_outputs(const transaction& tx, tx_verification_context
     }
   }
   
-  // HF21: privacy token output proof checks
+  // HF22: privacy token output proof checks
   //
   // Registration-style token deploys create new token outputs from tx.extra and
   // do not have prior token inputs to prove membership/balance against.  The
@@ -3551,7 +3551,7 @@ bool Blockchain::expand_transaction_2(transaction &tx, const crypto::hash &tx_pr
   // message - hash of the transaction prefix
   rv.message = rct::hash2rct(tx_prefix_hash);
 
-  // HF21: privacy token (zyphora) inputs are proven by a separate ZY_sig
+  // HF22: privacy token (zyphora) inputs are proven by a separate ZY_sig
   // (CLSAG-GGX) and never participate in the native CLSAG/MG array below, so
   // they're excluded here. native_vin_indices maps a "native-only" position
   // (0..native count) back to its real tx.vin index, preserving relative order.
@@ -3634,7 +3634,7 @@ bool Blockchain::expand_transaction_2(transaction &tx, const crypto::hash &tx_pr
 
   // outPk was already done by handle_incoming_tx
 
-  // HF21: ZY_sig.clsag_sig.I (the key image) is deliberately not serialized
+  // HF22: ZY_sig.clsag_sig.I (the key image) is deliberately not serialized
   // (same reasoning as native CLSAGs' I above -- it's redundant with the
   // owning txin's own k_image field) and so deserializes to zero. Reconstruct
   // it here, matching each ZY_sig to its zy input by relative order (tx.zy_sig
@@ -3725,7 +3725,7 @@ bool Blockchain::check_tx_inputs(transaction& tx, tx_verification_context &tvc, 
     crypto::hash tx_prefix_hash = get_transaction_prefix_hash(tx);
 
     std::vector<std::vector<rct::ctkey>> pubkeys(tx.vin.size());
-    // HF21: parallel ring of blinded token ids, only populated for zyphora inputs.
+    // HF22: parallel ring of blinded token ids, only populated for zyphora inputs.
     std::vector<std::vector<crypto::token_id>> zy_token_id_rings(tx.vin.size());
     std::vector<size_t> native_sig_indices; // which sig_index values are txin_to_key, in order
     native_sig_indices.reserve(tx.vin.size());
@@ -4034,7 +4034,7 @@ bool Blockchain::check_tx_inputs(transaction& tx, tx_verification_context &tvc, 
       return false;
     }
 
-    // HF21: verify ZY_sig / token proofs for any privacy token tx.
+    // HF22: verify ZY_sig / token proofs for any privacy token tx.
     //
     // CRITICAL: this gate must trigger on STRUCTURAL privacy-token content
     // (zy inputs/outputs, token-op tx types), NOT merely on token_proofs being
@@ -4141,9 +4141,8 @@ bool Blockchain::check_tx_inputs(transaction& tx, tx_verification_context &tvc, 
           return false;
         }
         const uint64_t chain_height = get_current_blockchain_height();
-        const uint64_t min_collateral_unlock_height =
-            chain_height + tokens::REGISTRATION_COLLATERAL_LOCK_BLOCKS -
-            tokens::REGISTRATION_COLLATERAL_LOCK_TOLERANCE_BLOCKS;
+        const uint64_t min_collateral_unlock_height = tokens::registration_collateral_min_unlock_height(chain_height);
+        const uint64_t max_collateral_unlock_height = tokens::registration_collateral_max_unlock_height(chain_height);
 
         cryptonote::tx_extra_collateral_lock coll_lock;
         if (!cryptonote::get_collateral_lock_from_tx_extra(tx.extra, coll_lock))
@@ -4161,7 +4160,7 @@ bool Blockchain::check_tx_inputs(transaction& tx, tx_verification_context &tvc, 
           return false;
         }
 
-        // HF21 : validate the collateral output AT the index the tx declares, instead of
+        // HF22 : validate the collateral output AT the index the tx declares, instead of
         // rescanning every output for one that happens to match. output_index was serialized
         // and RPC-exposed but never checked, so the index wallets and explorers were shown
         // could disagree with the output consensus actually accepted.
@@ -4193,11 +4192,14 @@ bool Blockchain::check_tx_inputs(transaction& tx, tx_verification_context &tvc, 
         }
 
         const uint64_t collateral_unlock_time = tx.get_unlock_time(collateral_index);
-        if (!(collateral_unlock_time < cryptonote::MAX_BLOCK_NUMBER &&
-              collateral_unlock_time >= min_collateral_unlock_height))
+        // The upper limit matters as much as the lower one: the wallet derives this height
+        // from what its daemon reports, and an unbounded value would lock the collateral for
+        // as long as a lying daemon chose.
+        if (!tokens::registration_collateral_unlock_height_valid(collateral_unlock_time, chain_height))
         {
-          tvc.m_verbose_error = "Token registration collateral output must be locked by block height, until at least " +
-                                std::to_string(min_collateral_unlock_height) + " (declared unlock time " +
+          tvc.m_verbose_error = "Token registration collateral output must be locked by block height, until a height between " +
+                                std::to_string(min_collateral_unlock_height) + " and " +
+                                std::to_string(max_collateral_unlock_height) + " (declared unlock time " +
                                 std::to_string(collateral_unlock_time) + ")";
           MERROR_VER("Failed to validate Token TX reason: " << tvc.m_verbose_error);
           return false;
@@ -4595,7 +4597,7 @@ bool Blockchain::check_tx_input(const txin_to_key& txin, const crypto::hash& tx_
   return true;
 }
 //------------------------------------------------------------------
-// HF21: privacy token (zyphora) analogue of check_tx_input.
+// HF22: privacy token (zyphora) analogue of check_tx_input.
 bool Blockchain::check_tx_input_zy(const txin_zy_input& txin, const crypto::hash& tx_prefix_hash, std::vector<rct::ctkey> &output_keys, std::vector<crypto::token_id> &output_blinded_token_ids, uint64_t* pmax_related_block_height)
 {
   LOG_PRINT_L3("Blockchain::" << __func__);

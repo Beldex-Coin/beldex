@@ -1417,6 +1417,19 @@ namespace cryptonote
     return ok;
   }
   //-----------------------------------------------------------------------------------------------
+  bool core::check_flash_tx_semantics(const blobdata& tx_blob, tx_verification_context& tvc)
+  {
+    const std::vector<blobdata> tx_blobs{{tx_blob}};
+    auto lock = incoming_tx_lock();
+    // Not kept_by_block: a submission gets the checks of a tx arriving from a peer.
+    auto parsed = parse_incoming_txs(tx_blobs, tx_pool_options::from_peer());
+    if (parsed[0].result)
+      return true;
+    tvc = parsed[0].tvc;
+    tvc.m_verifivation_failed = true;
+    return false;
+  }
+  //-----------------------------------------------------------------------------------------------
   std::vector<core::tx_verification_batch_info> core::handle_incoming_txs(const std::vector<blobdata>& tx_blobs, const tx_pool_options &opts)
   {
     auto lock = incoming_tx_lock();

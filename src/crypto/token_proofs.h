@@ -27,7 +27,7 @@
 #include "serialization/serialization.h" // BEGIN_SERIALIZE_OBJECT, FIELD
 
 // ---------------------------------------------------------------------------
-// Privacy-token zero-knowledge proof primitives (HF21+)
+// Privacy-token zero-knowledge proof primitives (HF22+)
 //
 // Three proof types, in dependency order:
 //
@@ -236,7 +236,7 @@ bool verify_BGE_proof(const rct::key&  context_hash,
 // except with negligible probability over the random w. This relies on
 // nobody knowing a discrete-log relation between tag_j (token_id) and H,
 // which holds given token_id is derived via hash-to-point (see
-// get_or_calculate_token_id) -- the same requirement the rest of HF21's
+// get_or_calculate_token_id) -- the same requirement the rest of HF22's
 // token-id-based proofs already depend on.
 struct vector_ug_aggregation_proof_s
 {
@@ -266,7 +266,7 @@ struct vector_ug_aggregation_proof_s
 };
 
 // Generate a vector HG aggregation proof.
-//   context_hash : binds proof to the transaction (e.g. the HF21 token proof message)
+//   context_hash : binds proof to the transaction (e.g. the HF22 token proof message)
 //   amounts      : amount_j for each ZY output (the prover's secret)
 //   real_masks   : mask_j used in each output's real amount commitment
 //   aux_masks    : y'_j used in each output's auxiliary commitment E'_j

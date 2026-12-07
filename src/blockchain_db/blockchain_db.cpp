@@ -143,7 +143,7 @@ void BlockchainDB::add_transaction(const crypto::hash& blk_hash, const std::pair
 
   std::vector<uint64_t> amount_output_indices(tx.vout.size());
 
-  // HF21: rct_signatures.outPk is COMPACTED to non-zyphora (native) outputs --
+  // HF22: rct_signatures.outPk is COMPACTED to non-zyphora (native) outputs --
   // tx_out_zyphora outputs carry their own commitment and are excluded when
   // genRctSimple builds outPk. So outPk must be indexed by the native-output
   // position, NOT the vout index; otherwise a mixed native+zyphora tx reads

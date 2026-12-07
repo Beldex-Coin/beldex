@@ -35,6 +35,8 @@
 #include "cryptonote_basic/cryptonote_format_utils.h"
 #include "cryptonote_basic/cryptonote_basic_impl.h"
 
+#include <map>
+#include <set>
 #include <memory>
 #include <vector>
 #include <sstream>
@@ -96,6 +98,19 @@ bool UnsignedTransactionImpl::checkLoadedTx(const std::function<size_t()> get_nu
   int first_known_non_zero_change_index = -1;
   std::string payment_id_string = "";
   auto nettype =m_wallet.m_wallet_ptr->nettype();
+  // privacy-token amounts are in their own units and are never added to the
+  // BDX figures above; they are listed per token id and destination instead.
+  const auto format_token = [this](const crypto::token_id& token_id, uint64_t token_amount) {
+    const std::string id = tools::type_to_hex(token_id);
+    if (const auto info = m_wallet.m_wallet_ptr->get_validated_token_info(token_id))
+      return cryptonote::print_token_amount(token_amount, info->decimal_point) +
+          (info->ticker.empty() ? std::string{} : " " + info->ticker) + " [" + tr("token ") + id + "]";
+    return std::to_string(token_amount) + tr(" atomic units of token ") + id;
+  };
+  std::map<crypto::token_id, uint64_t> token_inputs;
+  std::map<std::pair<crypto::token_id, std::string>, uint64_t> token_dests;
+  std::set<std::string> tx_types;
+  std::string token_operation_string;
   for (size_t n = 0; n < get_num_txes(); ++n)
   {
     const wallet::tx_construction_data &cd = get_tx(n);
@@ -125,12 +140,29 @@ bool UnsignedTransactionImpl::checkLoadedTx(const std::function<size_t()> get_nu
       }
     }
 
+    tx_types.insert(cryptonote::transaction_prefix::type_to_string(cd.tx_type));
+    {
+      tools::wallet2::token_operation_details token_op;
+      std::string token_op_error;
+      if (!m_wallet.m_wallet_ptr->get_token_operation_details(cd, token_op, token_op_error))
+      {
+        m_status = {Status_Error, std::string(tr("Refusing to sign: ")) + token_op_error};
+        return false;
+      }
+      for (const auto& line : m_wallet.m_wallet_ptr->describe_token_operation(token_op))
+        token_operation_string += (boost::format(tr("Transaction %lu: %s. ")) % (unsigned long)(n + 1) % line).str();
+    }
     for (size_t s = 0; s < cd.sources.size(); ++s)
     {
-      amount += cd.sources[s].amount;
       size_t ring_size = cd.sources[s].outputs.size();
       if (ring_size < min_ring_size)
         min_ring_size = ring_size;
+      if (cd.sources[s].token_id != crypto::null_tid)
+      {
+        token_inputs[cd.sources[s].token_id] += cd.sources[s].amount;
+        continue;
+      }
+      amount += cd.sources[s].amount;
     }
     for (size_t d = 0; d < cd.splitted_dsts.size(); ++d)
     {
@@ -143,6 +175,12 @@ bool UnsignedTransactionImpl::checkLoadedTx(const std::function<size_t()> get_nu
       }
       else
         address = standard_address;
+      if (entry.token_id != crypto::null_tid)
+      {
+        // every token output is listed, including one that returns to this wallet
+        token_dests[{entry.token_id, address}] += entry.amount;
+        continue;
+      }
       auto i = dests.find(entry.addr);
       if (i == dests.end())
         dests.insert(std::make_pair(entry.addr, std::make_pair(address, entry.amount)));
@@ -150,7 +188,7 @@ bool UnsignedTransactionImpl::checkLoadedTx(const std::function<size_t()> get_nu
         i->second.second += entry.amount;
       amount_to_dests += entry.amount;
     }
-    if (cd.change_dts.amount > 0)
+    if (cd.change_dts.amount > 0 && cd.change_dts.token_id == crypto::null_tid)
     {
       auto it = dests.find(cd.change_dts.addr);
       if (it == dests.end())
@@ -187,8 +225,20 @@ bool UnsignedTransactionImpl::checkLoadedTx(const std::function<size_t()> get_nu
     if (i != dests.end())
       dest_string += ", ";
   }
+  for (const auto& [key, token_amount] : token_dests)
+  {
+    if (!dest_string.empty())
+      dest_string += ", ";
+    dest_string += (boost::format(tr("sending %s to %s")) % format_token(key.first, token_amount) % key.second).str();
+  }
   if (dest_string.empty())
     dest_string = tr("with no destinations");
+  for (const auto& [token_id, token_amount] : token_inputs)
+    dest_string += (boost::format(tr(", spending %s")) % format_token(token_id, token_amount)).str();
+
+  std::string type_string;
+  for (const auto& type : tx_types)
+    type_string += (type_string.empty() ? "" : ", ") + type;
 
   std::string change_string;
   if (change > 0)
@@ -199,7 +249,7 @@ bool UnsignedTransactionImpl::checkLoadedTx(const std::function<size_t()> get_nu
   else
     change_string += tr("no change");
   uint64_t fee = amount - amount_to_dests;
-  m_confirmationMessage = (boost::format(tr("Loaded %lu transactions, for %s, fee %s, %s, %s, with min ring size %lu. %s")) % (unsigned long)get_num_txes() % cryptonote::print_money(amount) % cryptonote::print_money(fee) % dest_string % change_string % (unsigned long)min_ring_size % extra_message).str();
+  m_confirmationMessage = token_operation_string + (boost::format(tr("Loaded %lu transactions (operation: %s), for %s, fee %s, %s, %s, with min ring size %lu. %s")) % (unsigned long)get_num_txes() % type_string % cryptonote::print_money(amount) % cryptonote::print_money(fee) % dest_string % change_string % (unsigned long)min_ring_size % extra_message).str();
   return true;
 }
 
@@ -221,8 +271,9 @@ std::vector<uint64_t> UnsignedTransactionImpl::fee() const
     std::vector<uint64_t> result;
     for (const auto &utx : m_unsigned_tx_set.txes) {
         uint64_t fee = 0;
-        for (const auto &i: utx.sources) fee += i.amount;
-        for (const auto &i: utx.splitted_dsts) fee -= i.amount;
+        // the fee is paid in BDX: privacy-token inputs and outputs are not part of it
+        for (const auto &i: utx.sources) if (i.token_id == crypto::null_tid) fee += i.amount;
+        for (const auto &i: utx.splitted_dsts) if (i.token_id == crypto::null_tid) fee -= i.amount;
         result.push_back(fee);
     }   
     return result;

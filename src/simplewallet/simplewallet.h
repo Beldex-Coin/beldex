@@ -192,11 +192,11 @@ namespace cryptonote
     bool bns_lookup(std::vector<std::string> args);
 
     bool coin_burn(std::vector<std::string> args);
-    bool register_privacy_token(const std::vector<std::string>& args);  // HF21
+    bool register_privacy_token(const std::vector<std::string>& args);  // HF22
     bool get_token_info(const std::string& token_id_hex, nlohmann::json& info_res);
     bool tokens_by_owner(const std::vector<std::string>& args);
-    bool mint_token(const std::vector<std::string>& args);        // HF21
-    bool burn_token(const std::vector<std::string>& args);        // HF21
+    bool mint_token(const std::vector<std::string>& args);        // HF22
+    bool burn_token(const std::vector<std::string>& args);        // HF22
     bool update_token(const std::vector<std::string>& args);
 
     enum class sweep_type_t { stake, register_stake, all_or_below, single };

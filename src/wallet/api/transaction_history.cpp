@@ -205,7 +205,8 @@ void TransactionHistoryImpl::refresh()
 
         // single output transaction might contain multiple transfers
         for (const auto &d: pd.m_dests) {
-            ti->m_transfers.push_back({d.amount, d.address(w->nettype(), pd.m_payment_id)});
+            ti->m_transfers.push_back({d.amount, d.address(w->nettype(), pd.m_payment_id),
+                d.is_zyphora() ? tools::type_to_hex(d.token_id) : ""});
         }
         ti->m_coinbase = false;
         ti->m_description = w->get_tx_note(hash);
@@ -241,6 +242,12 @@ void TransactionHistoryImpl::refresh()
         ti->m_label = pd.m_subaddr_indices.size() == 1 ? w->get_subaddress_label({pd.m_subaddr_account, *pd.m_subaddr_indices.begin()}) : "";
         ti->m_timestamp = pd.m_timestamp;
         ti->m_confirmations = 0;
+        // amount() above is BDX only; list the destinations so a pending token
+        // send shows what it sends, each marked with its token id.
+        for (const auto &d: pd.m_dests) {
+            ti->m_transfers.push_back({d.amount, d.address(w->nettype(), pd.m_payment_id),
+                d.is_zyphora() ? tools::type_to_hex(d.token_id) : ""});
+        }
         ti->m_coinbase = false;
         ti->m_description = w->get_tx_note(hash);
         m_history.push_back(ti);

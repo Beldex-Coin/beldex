@@ -49,6 +49,7 @@ public:
     bool good() const override { return m_status.first == Status_Ok; }
     bool commit(std::string_view filename = "", bool overwrite = false, bool flash = false) override;
     uint64_t amount() const override;
+    std::vector<std::pair<std::string, uint64_t>> tokenAmounts() const override;
     uint64_t dust() const override;
     uint64_t fee() const override;
     std::vector<std::string> txid() const override;

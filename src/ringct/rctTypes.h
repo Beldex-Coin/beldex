@@ -205,7 +205,7 @@ namespace rct {
         END_SERIALIZE()
     };
 
-    // 3-layer CLSAG over (G, G, X) for spending a tx_out_zyphora (HF21+ privacy tokens).
+    // 3-layer CLSAG over (G, G, X) for spending a tx_out_zyphora (HF22+ privacy tokens).
     // Layer 0 (G): stealth address ownership.
     // Layer 1 (G): amount-commitment difference vs. the pseudo-output is a commitment to 0.
     // Layer 2 (X): blinded-token-id difference vs. the pseudo-output is a commitment to 0.
@@ -325,7 +325,7 @@ namespace rct {
     size_t n_bulletproof_plus_amounts(const std::vector<BulletproofPlus> &proofs);
     size_t n_bulletproof_plus_max_amounts(const std::vector<BulletproofPlus> &proofs);
 
-    // HF21 proof wrapper types are defined below (after token_proofs.h include)
+    // HF22 proof wrapper types are defined below (after token_proofs.h include)
 
     template <typename Archive, typename T>
     auto start_array(Archive& ar, std::string_view tag, std::vector<T>& v, size_t size) {
@@ -721,14 +721,14 @@ VARIANT_TAG(rct::multisig_out, "rct_multisig_out", 0x9e);
 VARIANT_TAG(rct::clsag, "rct_clsag", 0x9f);
 VARIANT_TAG(rct::BulletproofPlus, "rct_bulletproof_plus", 0xa0);
 
-// HF21: token proof primitives — included after rct namespace so rct::key is defined
+// HF22: token proof primitives — included after rct namespace so rct::key is defined
 #include "crypto/token_proofs.h"
 
 // Re-open rct namespace to define proof wrapper structs that depend on
 // both rct::key (defined above) and crypto::*_proof_s (defined in token_proofs.h).
 namespace rct {
 
-    // ── Privacy token proof wrappers (HF21+) ────────────────────────────
+    // ── Privacy token proof wrappers (HF22+) ────────────────────────────
     // Embedded in transaction::token_proofs.
 
     struct zy_token_surjection_proof
@@ -756,7 +756,7 @@ namespace rct {
       // from the (public) pseudo-out amount commitment and match the
       // remaining amount*T_real against the ring members' blinded token ids,
       // unmasking the real spend. Binding to this exact tx comes from the
-      // challenge message (get_hf21_token_proof_message hashes the finalized
+      // challenge message (get_hf22_token_proof_message hashes the finalized
       // tx, including its prefix hash and therefore the tx pubkey).
       crypto::linear_composition_proof_s lcp;
       BEGIN_SERIALIZE_OBJECT() FIELD(P) FIELD(lcp) END_SERIALIZE()
@@ -789,7 +789,7 @@ namespace rct {
       BEGIN_SERIALIZE_OBJECT() FIELD(sig) END_SERIALIZE()
     };
 
-    // HF21: ring signature spending a single tx_out_zyphora (confidential
+    // HF22: ring signature spending a single tx_out_zyphora (confidential
     // token) input. Like Zano (where ZY_sig is a signature_v, not a proof_v),
     // this is stored under the transaction's signatures (transaction::zy_sig),
     // NOT in transaction::token_proofs -- so it is intentionally absent from
@@ -806,7 +806,7 @@ namespace rct {
       END_SERIALIZE()
     };
 
-    // HF21: range proof for zyphora output amounts (prevents integer
+    // HF22: range proof for zyphora output amounts (prevents integer
     // overflow / negative-amount inflation attacks). One per transaction,
     // covering every zyphora output in that tx. aggregation_proof binds the
     // real per-output commitments to the fixed-generator auxiliary
@@ -829,7 +829,7 @@ namespace rct {
       zy_outs_range_proof
     >;
 
-    // HF21: transaction signature variant, modeled on Zano's signature_v.
+    // HF22: transaction signature variant, modeled on Zano's signature_v.
     // Currently the only alternative is ZY_sig (privacy-token input
     // signatures); wrapping it in a variant makes each element serialize under
     // its own "ZY_sig" tag inside the tx "signatures" array (transaction::zy_sig),

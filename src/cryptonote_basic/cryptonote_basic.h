@@ -92,7 +92,7 @@ namespace cryptonote
     crypto::public_key key;
   };
 
-  // Privacy token output (HF21+).
+  // Privacy token output (HF22+).
   // Carries a blinded token ID and a Pedersen amount commitment; the plaintext
   // amount and token identity are only recoverable by the recipient.
   struct tx_out_zyphora
@@ -280,14 +280,14 @@ namespace cryptonote
     std::vector<std::vector<crypto::signature>> signatures; //count signatures  always the same as inputs count
     rct::rctSig rct_signatures;
 
-    // Privacy token input signatures (HF21+): one entry per confidential
+    // Privacy token input signatures (HF22+): one entry per confidential
     // (zyphora) input being spent, in tx.vin order. Each is a signature_v (a
     // variant currently holding only ZY_sig), so it serializes as
     // { "ZY_sig": {...} } inside the tx "signatures" array -- matching Zano,
     // where ZY_sig is a signature_v rather than a proof_v. NOT in token_proofs.
     std::vector<rct::signature_v> zy_sig;
 
-    // Privacy token proofs (HF21+). Empty for non-token transactions.
+    // Privacy token proofs (HF22+). Empty for non-token transactions.
     // Contains: zy_token_surjection_proof, zy_balance_proof,
     //           token_operation_proof, token_operation_ownership_proof,
     //           zy_outs_range_proof.
@@ -385,7 +385,7 @@ namespace cryptonote
       {
         if (!vin.empty())
         {
-          // HF21: zyphora (tx_out_zyphora) outputs carry their own
+          // HF22: zyphora (tx_out_zyphora) outputs carry their own
           // commitments/range proofs in token_proofs, not in the native rct
           // ecdhInfo/outPk/bulletproof arrays -- those are sized to the
           // non-zyphora output count (mirrors expand_transaction_1).
@@ -414,7 +414,7 @@ namespace cryptonote
               else if (std::holds_alternative<txin_zy_input>(vin[0]))
                 mixin = var::get<txin_zy_input>(vin[0]).key_offsets.size() - 1;
             }
-            // HF21: zyphora (txin_zy_input) inputs are proven via their own
+            // HF22: zyphora (txin_zy_input) inputs are proven via their own
             // ZY_sig in token_proofs, not via the native CLSAGs/pseudoOuts
             // arrays here -- those are sized to the native-only input count.
             size_t native_inputs = 0;
@@ -424,7 +424,7 @@ namespace cryptonote
             rct_signatures.p.serialize_rctsig_prunable(ar, rct_signatures.type, native_inputs, native_outputs, mixin);
           }
 
-          // HF21: privacy token input signatures. Emitted first, under the
+          // HF22: privacy token input signatures. Emitted first, under the
           // "signatures" tag, as a signature_v vector (each a { "ZY_sig": {...} })
           // -- keeping ZY_sig with the tx's signatures rather than lumped into
           // the token proofs, as Zano does. Present only when the tx spends a
@@ -440,7 +440,7 @@ namespace cryptonote
             serialization::value(ar, zy_sig);
           }
 
-          // HF21: privacy token proofs (present when has_zyphora_outputs()
+          // HF22: privacy token proofs (present when has_zyphora_outputs()
           // or for update_token/burn_token txs). Burn-all transactions can
           // consume confidential inputs without producing any confidential
           // outputs, so the tx type must participate in the deserialization
@@ -472,7 +472,7 @@ namespace cryptonote
       {
         if (!vin.empty())
         {
-          // HF21: native rct arrays are sized to non-zyphora outputs only
+          // HF22: native rct arrays are sized to non-zyphora outputs only
           // (see note in the main serializer above).
           size_t native_outputs = 0;
           for (const auto& o : vout)

@@ -17,13 +17,14 @@
 #include "crypto/hash.h"
 #include "crypto/token_proofs.h"
 #include "ringct/rctOps.h"
+#include "ringct/rctSigs.h"
 
 namespace cryptonote
 {
 
 namespace
 {
-// ── HF21: verify the token amount-commitment binding proof ──────────────────
+// ── HF22: verify the token amount-commitment binding proof ──────────────────
 // Confirms the TDO's amount_commitment encodes exactly `declared_amount` with
 // the token_id as the G,X-independent base, i.e.
 //   A = C - declared_amount·token_id = sum_masks·G + secret_x_mint·X
@@ -738,7 +739,7 @@ bool validate_tx_token_operations_against_db(
     if (inserted && !load_token_state(db, token_id, it->second, reason))
       return false;
 
-    // ── HF21: amount-commitment binding (register + mint + burn) ─────────────
+    // ── HF22: amount-commitment binding (register + mint + burn) ─────────────
     // Cryptographically ties the publicly-declared amount to the commitment in
     // the TDO. For register/mint this prevents hidden inflation; for burn it
     // provides the commitment consumed by the PT balance proof's burn equation.
@@ -782,9 +783,12 @@ bool validate_tx_token_operations_against_db(
       {
         if (const auto* p = std::get_if<rct::token_operation_ownership_proof>(&proof))
         {
+          // The owner signs the prefix hash together with the other token proofs,
+          // so that none of them can be replaced without the owner's key.
           crypto::hash prefix_hash;
           get_transaction_prefix_hash(tx, prefix_hash);
-          if (crypto::verify_schnorr_sig(rct::hash2rct(prefix_hash), rct::pk2rct(expected_owner), p->sig))
+          const rct::key ownership_message = rct::get_hf22_token_ownership_message(rct::hash2rct(prefix_hash), tx.token_proofs);
+          if (crypto::verify_schnorr_sig(ownership_message, rct::pk2rct(expected_owner), p->sig))
           {
             ownership_verified = true;
             break;

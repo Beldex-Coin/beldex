@@ -1070,7 +1070,12 @@ void handle_flash(Message& m, QnetState& qnet) {
     } else {
         bool already_in_mempool;
         cryptonote::tx_verification_context tvc = {};
-        approved = qnet.core.get_pool().add_new_flash(btxptr, tvc, already_in_mempool);
+        // The pool does not run the semantic stage that every other path into the pool runs
+        // first (tx shape, output and key image validity, the privacy-token rules, the range
+        // proofs).  Run it here: a tx that fails it is refused by every node it is relayed
+        // to, so approving it would sign off on a tx the network will never accept.
+        approved = qnet.core.check_flash_tx_semantics(tx_data, tvc) &&
+                   qnet.core.get_pool().add_new_flash(btxptr, tvc, already_in_mempool);
 
         MINFO("Flash TX " << tx_hash << (approved ? " approved and added to mempool" : " rejected"));
         if (!approved)

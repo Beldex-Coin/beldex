@@ -35,6 +35,7 @@
 #include "cryptonote_basic/cryptonote_format_utils.h"
 #include "cryptonote_basic/cryptonote_basic_impl.h"
 #include "common/base58.h"
+#include "common/hex.h"
 #include "common/fs.h"
 
 #include <memory>
@@ -159,8 +160,11 @@ uint64_t PendingTransactionImpl::amount() const
     auto w =m_wallet.wallet();
     uint64_t result = 0;
     for (const auto &ptx : m_pending_tx)   {
+        // BDX only: a token amount is in that token's units and must never be
+        // added to a BDX total. Tokens are reported by tokenAmounts().
         for (const auto &dest : ptx.dests) {
-            result += dest.amount;
+            if (dest.token_id == crypto::null_tid)
+                result += dest.amount;
         }
         master_nodes::staking_components sc;
         uint64_t height = m_wallet.blockChainHeight();
@@ -173,6 +177,20 @@ uint64_t PendingTransactionImpl::amount() const
             result = sc.transferred;
         }
     }
+    return result;
+}
+
+EXPORT
+std::vector<std::pair<std::string, uint64_t>> PendingTransactionImpl::tokenAmounts() const
+{
+    uint64_t native = 0;
+    std::map<crypto::token_id, uint64_t> tokens;
+    tools::wallet2::get_pending_amounts_by_asset(m_pending_tx, native, tokens);
+
+    std::vector<std::pair<std::string, uint64_t>> result;
+    result.reserve(tokens.size());
+    for (const auto& [token_id, amount] : tokens)
+        result.emplace_back(tools::type_to_hex(token_id), amount);
     return result;
 }
 

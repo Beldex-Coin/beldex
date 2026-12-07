@@ -220,7 +220,7 @@ static const zero_commitment zero_commitments[] = {
 
 namespace rct {
 
-    // ── X generator (token ID blinding base, HF21+) ──────────────────────────
+    // ── X generator (token ID blinding base, HF22+) ──────────────────────────
     // X = 8 * hash_to_curve("beldex_token_id_blinding_generator")
     // Computed once at first use; same construction as ge_p3_H.
     static ge_p3 s_ge_p3_X;
@@ -421,7 +421,7 @@ namespace rct {
         return aP;
     }
 
-    // Computes a*X where X is the token-ID blinding generator (HF21+)
+    // Computes a*X where X is the token-ID blinding generator (HF22+)
     key scalarmultX(const key& a) {
         ge_p2 R;
         ge_scalarmult(&R, a.bytes, &rct_get_ge_p3_X());

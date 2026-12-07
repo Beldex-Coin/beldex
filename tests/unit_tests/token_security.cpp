@@ -130,7 +130,9 @@ protected:
     {
       const rct::key& secret = ownership_secret ? *ownership_secret : owner_secret;
       rct::token_operation_ownership_proof proof{};
-      if (!crypto::generate_schnorr_sig(msg, rct::scalarmultBase(secret), secret, proof.sig))
+      // The owner signs the prefix hash together with the other token proofs.
+      const auto owner_msg = rct::get_hf22_token_ownership_message(msg, tx.token_proofs);
+      if (!crypto::generate_schnorr_sig(owner_msg, rct::scalarmultBase(secret), secret, proof.sig))
         throw std::runtime_error("Cannot generate ownership proof");
       tx.token_proofs.emplace_back(proof);
     }
@@ -341,9 +343,17 @@ TEST_F(TokenSecurity, RegisterRequiresOwnerSignatureOverThisTransaction)
   get_transaction_prefix_hash(valid, prefix);
   const rct::key other_secret = rct::d2h(99);
   auto wrong_signer = valid;
-  ASSERT_TRUE(crypto::generate_schnorr_sig(rct::hash2rct(prefix), rct::scalarmultBase(other_secret),
-      other_secret, ownership(wrong_signer).sig));
+  ASSERT_TRUE(crypto::generate_schnorr_sig(
+      rct::get_hf22_token_ownership_message(rct::hash2rct(prefix), wrong_signer.token_proofs),
+      rct::scalarmultBase(other_secret), other_secret, ownership(wrong_signer).sig));
   expect_rejected(wrong_signer);
+
+  // Signed by the owner, but over the prefix hash alone: the signature must
+  // cover the other token proofs as well.
+  auto prefix_only = valid;
+  ASSERT_TRUE(crypto::generate_schnorr_sig(rct::hash2rct(prefix), rct::scalarmultBase(owner_secret),
+      owner_secret, ownership(prefix_only).sig));
+  expect_rejected(prefix_only);
 
   // The owner's signature from one register does not carry over to a tx with
   // the same descriptor but a different prefix, even when everything that
@@ -553,6 +563,36 @@ TEST_F(TokenSecurity, ReusedTransactionObjectDoesNotCarryTokenSections)
   ASSERT_NO_THROW(reused_base.serialize_base(ba));
   EXPECT_TRUE(reused_base.token_proofs.empty());
   EXPECT_TRUE(reused_base.zy_sig.empty());
+}
+
+// The token proofs are part of the transaction hash. The amount-commitment
+// proof of a mint is built from the output masks, which the recipient of the
+// minted outputs also knows, so a second valid proof can be made without the
+// owner. The owner's signature covers the proofs, so such a replacement
+// invalidates the transaction and its hash cannot be changed that way.
+TEST_F(TokenSecurity, TokenProofsCannotBeReplacedWithoutTheOwnerKey)
+{
+  for (size_t kind : {size_t{0}, size_t{1}})
+  {
+    SCOPED_TRACE(kind);
+    std::string reason;
+    const auto valid = make_tx(kind);
+    ASSERT_TRUE(validate(valid, reason)) << reason;
+
+    crypto::hash prefix;
+    get_transaction_prefix_hash(valid, prefix);
+
+    auto replaced = valid;
+    auto* aop = std::get_if<rct::token_operation_proof>(&replaced.token_proofs[0]);
+    ASSERT_NE(aop, nullptr);
+    const auto before = serialization::dump_binary(*aop);
+    ASSERT_TRUE(crypto::generate_linear_composition_proof(rct::hash2rct(prefix),
+        rct::scalarmultBase(mask), mask, rct::zero(), aop->composition_proof));
+    ASSERT_NE(before, serialization::dump_binary(*aop)); // a different, equally valid proof
+
+    EXPECT_FALSE(validate(replaced, reason));
+    EXPECT_NE(reason.find("ownership proof"), std::string::npos) << reason;
+  }
 }
 
 TEST_F(TokenSecurity, TokenProofSetHasOneCanonicalEncoding)

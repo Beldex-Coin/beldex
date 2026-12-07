@@ -2646,7 +2646,7 @@ namespace cryptonote::rpc {
     }request;
   };
 
-  // ── HF21 Privacy Token RPC endpoints ──────────────────────────────────
+  // ── HF22 Privacy Token RPC endpoints ──────────────────────────────────
 
   /// RPC: daemon/get_token_info
   /// Returns the current state of a registered privacy token.

@@ -101,7 +101,7 @@ namespace tools::wallet_rpc {
       KV_MAP_SERIALIZABLE
     };
 
-    // HF21: per-token balance entry
+    // HF22: per-token balance entry
     struct token_balance_entry
     {
       std::string token_id;           // Hex-encoded token pubkey
@@ -123,7 +123,7 @@ namespace tools::wallet_rpc {
       uint64_t num_unspent_outputs; // Number of unspent outputs available for the subaddress.
       uint64_t blocks_to_unlock;    // The number of blocks remaining for the balance to unlock
       uint64_t time_to_unlock;      // Timestamp of expected unlock
-      std::vector<token_balance_entry> token_balances; // HF21: per-token balances for this subaddress
+      std::vector<token_balance_entry> token_balances; // HF22: per-token balances for this subaddress
 
       KV_MAP_SERIALIZABLE
     };
@@ -137,7 +137,7 @@ namespace tools::wallet_rpc {
       std::vector<per_subaddress_info> per_subaddress; // Balance information for each subaddress in an account.
       uint64_t blocks_to_unlock;                       // The number of blocks remaining for the balance to unlock
       uint64_t   time_to_unlock;                       // Timestamp of expected unlock
-      // HF21: per-token balances (empty for wallets with no privacy token outputs)
+      // HF22: per-token balances (empty for wallets with no privacy token outputs)
       std::vector<token_balance_entry> token_balances;
 
       KV_MAP_SERIALIZABLE
@@ -534,6 +534,23 @@ namespace tools::wallet_rpc {
       KV_MAP_SERIALIZABLE
     };
 
+    struct token_operation
+    {
+      std::string operation;            // "register_token", "mint_token", "update_token" or "burn_token"; empty when the transaction carries no token operation.
+      std::string token_id;             // Privacy token id (hex) the operation acts on.
+      uint64_t amount;                  // Initial supply (register), minted amount or burned amount, in the token's atomic units; 0 for an update.
+      std::string owner;                // Owner key (hex) of the token after this transaction (register, update); empty for mint and burn.
+      bool owner_is_this_wallet;        // True if `owner` is this wallet's main spend key. False on an update means ownership is transferred away.
+      std::string ticker;               // Ticker stated by the descriptor (register, update).
+      std::string full_name;            // Full name stated by the descriptor (register, update).
+      uint8_t decimal_point;            // Decimal point stated by the descriptor (register, update).
+      uint64_t total_max_supply;        // Maximum supply stated by the descriptor (register, update), in atomic units.
+      std::string meta_info;            // meta_info after this transaction (register, update).
+      std::list<std::string> summary;   // The same facts as text lines, as shown by the CLI signing prompt.
+
+      KV_MAP_SERIALIZABLE
+    };
+
     struct transfer_description
     {
       uint64_t amount_in;              // Native BDX amount in, in atomic units (privacy token inputs are reported in token_amounts).
@@ -548,6 +565,8 @@ namespace tools::wallet_rpc {
       uint32_t dummy_outputs;          //
       std::string extra;               // Data stored in the tx extra represented in hex.
       std::list<token_amount> token_amounts; // Per privacy token input/output totals; empty for a native-only transfer.
+      std::string tx_type;             // Transaction type, e.g. "standard", "mint_token", "update_token".
+      token_operation token_op;        // The token operation this transaction carries, decoded from its extra; `operation` is empty when there is none.
 
       KV_MAP_SERIALIZABLE
     };
@@ -1326,6 +1345,7 @@ BELDEX_RPC_DOC_INTROSPECT
     {
       std::string txid;       // Transaction ID used to find the transfer.
       uint32_t account_index; // (Optional) Index of the account to query for the transfer.
+      bool include_tokens;    // (Optional) Also return privacy-token transfers, each with token_id set. Defaults to false: BDX transfers only.
 
       KV_MAP_SERIALIZABLE
     };
@@ -2627,7 +2647,7 @@ This command is only required if the open wallet is one of the owners of a BNS r
       KV_MAP_SERIALIZABLE
     };
   };
-  // HF21: Register a new privacy token on-chain.
+  // HF22: Register a new privacy token on-chain.
   struct REGISTER_PRIVACY_TOKEN : RESTRICTED
   {
     static constexpr auto names() { return NAMES("register_privacy_token"); }
@@ -2659,6 +2679,7 @@ This command is only required if the open wallet is one of the owners of a BNS r
       std::string ticker;         // Confirmed ticker from descriptor
       std::string full_name;      // Full name from descriptor
       uint64_t tx_fee = 0;        // Fee paid in this transaction
+      uint64_t collateral_unlock_height = 0; // Block height at which the locked collateral becomes spendable, as written in the transaction
       KV_MAP_SERIALIZABLE
     };
   };
@@ -2684,7 +2705,7 @@ This command is only required if the open wallet is one of the owners of a BNS r
   };
 
   BELDEX_RPC_DOC_INTROSPECT
-  // HF21: Get a list of tokens created by the wallet
+  // HF22: Get a list of tokens created by the wallet
   struct GET_OWNED_TOKENS : RESTRICTED
   {
     static constexpr auto names() { return NAMES("get_owned_tokens"); }
@@ -2728,7 +2749,7 @@ This command is only required if the open wallet is one of the owners of a BNS r
     };
   };
 
-  // HF21: Mint additional tokens for an existing privacy token.
+  // HF22: Mint additional tokens for an existing privacy token.
   // The wallet must own the token. `amount` is in atomic units (the CLI
   // `mint_token` takes a display amount and scales it by decimal_point).
   // Minted tokens are sent to the wallet's primary address; account_index and
@@ -2783,7 +2804,7 @@ This command is only required if the open wallet is one of the owners of a BNS r
     };
   };
 
-  // HF21: Burn supply from an existing privacy token.
+  // HF22: Burn supply from an existing privacy token.
   struct BURN_TOKEN : RESTRICTED
   {
     static constexpr auto names() { return NAMES("burn_token"); }
@@ -2814,7 +2835,7 @@ This command is only required if the open wallet is one of the owners of a BNS r
     };
   };
 
-  // HF21: Update an existing privacy token metadata.
+  // HF22: Update an existing privacy token metadata.
   struct UPDATE_TOKEN : RESTRICTED
   {
     static constexpr auto names() { return NAMES("update_token"); }

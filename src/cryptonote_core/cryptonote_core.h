@@ -249,6 +249,22 @@ namespace cryptonote
      bool handle_parsed_txs(std::vector<tx_verification_batch_info> &parsed_txs, const tx_pool_options &opts, uint64_t *flash_rollback_height = nullptr);
 
      /**
+      * @brief runs the stateless ("semantic") stage of tx verification on a flash submission
+      *
+      * A flash quorum member adds a submitted tx straight to the pool, which does not run the
+      * checks parse_incoming_txs() makes on every tx that arrives any other way: size, tx
+      * shape, output and key image validity, the privacy-token placement and output-count
+      * rules and the range proofs.  This runs exactly that stage, so that a quorum approves
+      * only what the rest of the network will accept.  Takes the incoming tx lock itself.
+      *
+      * @param tx_blob the serialized transaction
+      * @param tvc set to the verification result on failure
+      *
+      * @return true if the tx passed (or is already in the pool or chain, where it was checked)
+      */
+     bool check_flash_tx_semantics(const blobdata& tx_blob, tx_verification_context& tvc);
+
+     /**
       * Wrapper that does a parse + handle when nothing is needed between the parsing the handling.
       *
       * Both operations are performed under the required incoming transaction lock.
