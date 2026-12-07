@@ -3897,17 +3897,19 @@ namespace cryptonote::rpc {
     auto& resp = req_resp.response;
 
     auto& db = m_core.get_blockchain_storage().get_db();
-    const auto all_ids = db.get_all_token_ids();
 
-    const uint64_t offset = req.offset;
-    const uint64_t count  = req.count;
+    // This endpoint is public: clamp the page size and let the database do
+    // only the work the page needs instead of materializing every token id.
+    const uint64_t count = std::min(req.count, GET_TOKEN_LIST::MAX_COUNT);
+    uint64_t total_count = 0;
+    const auto page = db.get_token_ids_paged(req.offset, count, total_count);
 
     nlohmann::json token_ids = nlohmann::json::array();
-    for (uint64_t i = offset; i < all_ids.size() && i < offset + count; ++i)
-      token_ids.push_back(tools::type_to_hex(all_ids[i]));
+    for (const auto& id : page)
+      token_ids.push_back(tools::type_to_hex(id));
 
     resp["token_ids"]    = std::move(token_ids);
-    resp["total_count"]  = all_ids.size();
+    resp["total_count"]  = total_count;
     resp["status"]       = STATUS_OK;
   }
 
