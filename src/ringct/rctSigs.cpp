@@ -28,6 +28,7 @@
 // STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF
 // THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
+#include "epee/int-util.h"
 #include "epee/misc_log_ex.h"
 #include "common/perf_timer.h"
 #include "common/threadpool.h"
@@ -881,7 +882,9 @@ namespace rct {
         blob.insert(blob.end(), p, p + n);
       };
       auto append_u8 = [&blob](uint8_t v) { blob.push_back(v); };
-      auto append_u64 = [&append](uint64_t v) { append(&v, sizeof(v)); };
+      // Integers go into the signed message as little-endian, whatever the
+      // host byte order, so every platform hashes the same bytes.
+      auto append_u64 = [&append](uint64_t v) { v = SWAP64LE(v); append(&v, sizeof(v)); };
 
       static constexpr char PROOF_DOMAIN[] = "BLDX_HF22_ASSET_PROOF_MSG_V1";
       append(PROOF_DOMAIN, sizeof(PROOF_DOMAIN) - 1);
