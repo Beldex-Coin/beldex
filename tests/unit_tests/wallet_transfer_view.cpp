@@ -74,3 +74,47 @@ namespace
     EXPECT_EQ(w.make_transfer_view(crypto::null_hash, ppd).token_id, tools::type_to_hex(token));
   }
 }
+
+// What a set of pending transactions sends is totalled per asset: token
+// amounts are never added to the BDX total or to each other.
+TEST(WalletPendingAmounts, totals_are_split_by_asset)
+{
+  const auto token_a = crypto::rand<crypto::token_id>();
+  const auto token_b = crypto::rand<crypto::token_id>();
+
+  const auto dest = [](uint64_t amount, const crypto::token_id& tid) {
+    cryptonote::tx_destination_entry d{};
+    d.amount = amount;
+    d.token_id = tid;
+    return d;
+  };
+
+  std::vector<tools::wallet2::pending_tx> ptxs(2);
+  ptxs[0].dests = {dest(7, crypto::null_tid), dest(1000, token_a), dest(40, token_b)};
+  ptxs[1].dests = {dest(3, crypto::null_tid), dest(500, token_a)};
+  ptxs[1].change_dts = dest(999, crypto::null_tid); // change is not something sent
+
+  uint64_t native = 123;
+  std::map<crypto::token_id, uint64_t> tokens{{token_b, 1}};
+  tools::wallet2::get_pending_amounts_by_asset(ptxs, native, tokens);
+
+  EXPECT_EQ(native, 10u);
+  ASSERT_EQ(tokens.size(), 2u);
+  EXPECT_EQ(tokens[token_a], 1500u);
+  EXPECT_EQ(tokens[token_b], 40u);
+}
+
+TEST(WalletPendingAmounts, bdx_only_transaction_has_no_token_totals)
+{
+  std::vector<tools::wallet2::pending_tx> ptxs(1);
+  cryptonote::tx_destination_entry d{};
+  d.amount = 25;
+  ptxs[0].dests = {d};
+
+  uint64_t native = 0;
+  std::map<crypto::token_id, uint64_t> tokens;
+  tools::wallet2::get_pending_amounts_by_asset(ptxs, native, tokens);
+
+  EXPECT_EQ(native, 25u);
+  EXPECT_TRUE(tokens.empty());
+}

@@ -1586,6 +1586,23 @@ std::optional<wallet2::token_cache_entry> wallet2::get_validated_token_info(cons
   return it->second;
 }
 //----------------------------------------------------------------------------------------------------
+void wallet2::get_pending_amounts_by_asset(const std::vector<pending_tx>& ptx_vector, uint64_t& native,
+    std::map<crypto::token_id, uint64_t>& tokens)
+{
+  native = 0;
+  tokens.clear();
+  for (const auto& ptx : ptx_vector)
+  {
+    for (const auto& dest : ptx.dests)
+    {
+      if (dest.token_id == crypto::null_tid)
+        native += dest.amount;
+      else
+        tokens[dest.token_id] += dest.amount;
+    }
+  }
+}
+//----------------------------------------------------------------------------------------------------
 std::optional<uint8_t> wallet2::get_verified_token_decimal_point(const crypto::token_id& token_id) const
 {
   if (const auto validated = get_validated_token_info(token_id))

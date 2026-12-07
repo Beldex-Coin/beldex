@@ -76,7 +76,12 @@ struct PendingTransaction
     virtual std::pair<int, std::string> status() const = 0;
     // commit transaction or save to file if filename (utf-8) is provided.
     virtual bool commit(std::string_view filename = "", bool overwrite = false, bool flash = false) = 0;
+    //! BDX sent, in atomic units. Privacy-token amounts are never included:
+    //! read them from tokenAmounts().
     virtual uint64_t amount() const = 0;
+    //! privacy tokens sent: token id (hex) and the total in atomic units of
+    //! that token, one entry per token. Empty for a BDX-only transaction.
+    virtual std::vector<std::pair<std::string, uint64_t>> tokenAmounts() const = 0;
     virtual uint64_t dust() const = 0;
     virtual uint64_t fee() const = 0;
     virtual std::vector<std::string> txid() const = 0;
@@ -169,9 +174,12 @@ struct TransactionInfo
     };
 
     struct Transfer {
-        Transfer(uint64_t _amount, std::string address);
+        Transfer(uint64_t _amount, std::string address, std::string token_id = "");
         const uint64_t amount;
         const std::string address;
+        //! privacy token this destination was paid in (hex); empty for BDX.
+        //! When set, amount is in atomic units of that token, not BDX.
+        const std::string tokenId;
     };
 
     virtual ~TransactionInfo() = 0;
@@ -197,7 +205,9 @@ struct TransactionInfo
     virtual std::time_t timestamp() const = 0;
     virtual std::string paymentId() const = 0;
     //! privacy token an incoming payment is in (hex); empty for BDX. When set,
-    //! amount() is in atomic units of that token, not BDX.
+    //! amount() is in atomic units of that token, not BDX. Always empty for an
+    //! outgoing transaction: its amount() is BDX only, and the tokens it sent
+    //! are listed per destination in transfers().
     virtual std::string tokenId() const = 0;
     //! only applicable for output transactions
     virtual const std::vector<Transfer> & transfers() const = 0;
@@ -334,6 +344,11 @@ struct TokenBalanceInfo
     uint64_t balance = 0;
     uint64_t unlockedBalance = 0;
     uint8_t decimalPoint = 0;
+    //! true: ticker and decimalPoint come from the token's registration, which
+    //! this wallet scanned and checked against the token id. false: they come
+    //! from the daemon and are not checked (or are unknown), so amounts scaled
+    //! by decimalPoint may be wrong; show them as unverified.
+    bool verified = false;
 };
 
 struct tokenInfo

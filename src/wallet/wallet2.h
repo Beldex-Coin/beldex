@@ -920,6 +920,11 @@ private:
     // wallet has scanned (m_token_descriptors, keyed by the token id recomputed
     // from the registration's descriptor), never from the daemon's
     // get_token_info. nullopt if the wallet has not scanned the registration.
+    // Totals of what a set of pending transactions sends, split by asset:
+    // `native` is BDX, `tokens` holds one total per token id. Change is not
+    // counted. Amounts of different assets are never added together.
+    static void get_pending_amounts_by_asset(const std::vector<pending_tx>& ptx_vector, uint64_t& native,
+        std::map<crypto::token_id, uint64_t>& tokens);
     std::optional<uint8_t> get_verified_token_decimal_point(const crypto::token_id& token_id) const;
 
     // Converts a user-entered token amount in whole tokens (e.g. "10" or

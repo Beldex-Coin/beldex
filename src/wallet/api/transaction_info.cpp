@@ -38,8 +38,8 @@ EXPORT
 TransactionInfo::~TransactionInfo() {}
 
 EXPORT
-TransactionInfo::Transfer::Transfer(uint64_t _amount, std::string _address)
-    : amount(_amount), address(std::move(_address)) {}
+TransactionInfo::Transfer::Transfer(uint64_t _amount, std::string _address, std::string _token_id)
+    : amount(_amount), address(std::move(_address)), tokenId(std::move(_token_id)) {}
 
 
 EXPORT
