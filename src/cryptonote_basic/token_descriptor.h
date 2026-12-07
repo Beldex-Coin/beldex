@@ -33,6 +33,7 @@ namespace cryptonote
   // typo'd byte string that is not even a curve point could never sign at all,
   // locking the token forever.
   bool token_owner_key_ok(const crypto::public_key& owner, std::string& error);
+  bool token_ticker_valid(std::string_view ticker);
 
   // How to report a descriptor text field (ticker, full_name, meta_info) that
   // has not been validated, e.g. one read from a transaction's extra data.

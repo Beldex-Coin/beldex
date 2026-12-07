@@ -110,6 +110,11 @@ namespace
   }
 }
 
+bool token_ticker_valid(std::string_view ticker)
+{
+  return token_ticker_ok(ticker) && !token_ticker_reserved(ticker);
+}
+
 bool token_owner_key_ok(const crypto::public_key& owner, std::string& error)
 {
   if (owner == crypto::null_pkey)

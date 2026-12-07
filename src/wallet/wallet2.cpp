@@ -7714,25 +7714,35 @@ std::string wallet2::transfers_to_csv(const std::vector<wallet::transfer_view> &
   }
   std::stringstream output;
   output << fmt::format(title_formatter, tr("block"), tr("type"), tr("lock"), tr("checkpointed"), tr("timestamp"), tr("token"), tr("amount"), tr("running balance"), tr("hash"), tr("payment ID"), tr("fee"), tr("destination"), tr("amount"), tr("index"), tr("note"));
+  auto asset_info = [&](const std::string& token_hex) -> std::pair<std::string, uint8_t> {
+    crypto::token_id id = crypto::null_tid;
+    if (!token_hex.empty())
+      tools::hex_to_type(token_hex, id);
+    if (id == crypto::null_tid)
+      return {"BDX", beldex::DISPLAY_DECIMAL_POINT};
+    if (get_token_info)
+    {
+      auto info = get_token_info(id);
+      return {info.first.empty() ? token_hex : info.first, info.second};
+    }
+    return {token_hex, 0}; // If we can't fetch it, display atomic units
+  };
+  // A destination can be a different asset from the transfer (e.g. BDX next to a token).
+  auto dest_amount = [&](const wallet::transfer_destination& d, const std::string& transfer_token) {
+    const auto [dticker, ddp] = asset_info(d.token_id);
+    std::string out = cryptonote::print_token_amount(d.amount, ddp);
+    if (d.token_id != transfer_token)
+      out += " " + dticker;
+    return out;
+  };
+
   for (const auto &transfer : transfers)
   {
     crypto::token_id tid = crypto::null_tid;
     if (!transfer.token_id.empty())
       tools::hex_to_type(transfer.token_id, tid);
 
-    std::string ticker = "BDX";
-    uint8_t dp = beldex::DISPLAY_DECIMAL_POINT;
-    if (tid != crypto::null_tid && get_token_info)
-    {
-      auto info = get_token_info(tid);
-      if (!info.first.empty()) ticker = info.first;
-      dp = info.second;
-    }
-    else if (tid != crypto::null_tid)
-    {
-      ticker = transfer.token_id;
-      dp = 0; // If we can't fetch it, display atomic units
-    }
+    const auto [ticker, dp] = asset_info(transfer.token_id);
 
     switch (transfer.pay_type)
     {
@@ -7764,7 +7774,7 @@ std::string wallet2::transfers_to_csv(const std::vector<wallet::transfer_view> &
     }
     if (transfer.subaddr_indices.size() > 1)
       indices = '"' + indices + '"';
-    output << fmt::format(data_formatter, (transfer.type.size() ? transfer.type : std::to_string(transfer.height)), pay_type_string(transfer.pay_type), transfer.lock_msg, (transfer.checkpointed ? "checkpointed" : "no"), tools::get_human_readable_timestamp(transfer.timestamp), ticker, cryptonote::print_token_amount(transfer.amount, dp), cryptonote::print_token_amount(running_balances[tid], dp), transfer.txid, transfer.payment_id, cryptonote::print_money(transfer.fee), (transfer.destinations.size() ? transfer.destinations.front().address : "-"), (transfer.destinations.size() ? cryptonote::print_token_amount(transfer.destinations.front().amount, dp) : ""), indices, transfer.note);
+    output << fmt::format(data_formatter, (transfer.type.size() ? transfer.type : std::to_string(transfer.height)), pay_type_string(transfer.pay_type), transfer.lock_msg, (transfer.checkpointed ? "checkpointed" : "no"), tools::get_human_readable_timestamp(transfer.timestamp), ticker, cryptonote::print_token_amount(transfer.amount, dp), cryptonote::print_token_amount(running_balances[tid], dp), transfer.txid, transfer.payment_id, cryptonote::print_money(transfer.fee), (transfer.destinations.size() ? transfer.destinations.front().address : "-"), (transfer.destinations.size() ? dest_amount(transfer.destinations.front(), transfer.token_id) : ""), indices, transfer.note);
 
     if (transfer.destinations.size() <= 1)
       continue;
@@ -7773,7 +7783,7 @@ std::string wallet2::transfers_to_csv(const std::vector<wallet::transfer_view> &
     // (start at begin + 1 with std::next)
     for (auto it = std::next(transfer.destinations.cbegin()); it != transfer.destinations.cend(); ++it)
     {
-      output << fmt::format(data_formatter, "", "", "", "", "", "", "", "", "", "", "", it->address, cryptonote::print_token_amount(it->amount, dp), "", "");
+      output << fmt::format(data_formatter, "", "", "", "", "", "", "", "", "", "", "", it->address, dest_amount(*it, transfer.token_id), "", "");
     }
   }
   return output.str();
@@ -8582,9 +8592,7 @@ bool wallet2::sign_tx(unsigned_tx_set &exported_txs, std::vector<wallet2::pendin
     THROW_WALLET_EXCEPTION_IF(!all_known_txin_type, error::unexpected_txin_type, ptx.tx);
 
     ptx.key_images = key_images.str();
-    ptx.fee = 0;
-    for (const auto &i: sd.sources) ptx.fee += i.amount;
-    for (const auto &i: sd.splitted_dsts) ptx.fee -= i.amount;
+    ptx.fee = ptx.tx.rct_signatures.txnFee;
     ptx.dust = 0;
     ptx.dust_added_to_fee = false;
     ptx.change_dts = sd.change_dts;
@@ -8660,7 +8668,13 @@ bool wallet2::sign_tx(unsigned_tx_set &exported_txs, std::vector<wallet2::pendin
     std::vector<std::tuple<uint32_t, uint32_t, bool, std::string>> claimed_owned, actual_owned;
     for (const auto &d : sd_n.splitted_dsts)
       if (auto idx = get_subaddress_index(d.addr))
+      {
+        THROW_WALLET_EXCEPTION_IF(d.is_subaddress == idx->is_zero(), error::wallet_internal_error,
+            idx->is_zero()
+                ? "Refusing to sign: a destination to this wallet's main address is marked as a subaddress."
+                : "Refusing to sign: a destination to one of this wallet's subaddresses is marked as a main address.");
         claimed_owned.emplace_back(idx->major, idx->minor, d.token_id != crypto::null_tid, tid_key(d.token_id));
+      }
 
     for (size_t i = 0; i < tx.vout.size(); ++i)
     {
