@@ -1712,7 +1712,16 @@ namespace cryptonote
         size_t tx_weight;
         uint64_t fee;
         bool relayed, do_not_relay, double_spend_seen;
-        take_tx(tx_hash, tx, blob, tx_weight, fee, relayed, do_not_relay, double_spend_seen);
+        if (take_tx(tx_hash, tx, blob, tx_weight, fee, relayed, do_not_relay, double_spend_seen))
+        {
+          // A flash-approved op leaves the flash list with it. It will never
+          // be mined, so the pass that prunes mined flashes would keep it
+          // forever, and the node would go on treating it as a known flash.
+          // (Not done in take_tx itself: that also takes txs that were mined,
+          // whose flash data has to stay until their block is immutable.)
+          auto flash_lock = flash_unique_lock();
+          m_flashes.erase(tx_hash);
+        }
       }
     }
 
