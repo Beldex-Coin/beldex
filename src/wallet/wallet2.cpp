@@ -17633,9 +17633,76 @@ std::string wallet2::export_outputs_to_str(bool all) const
   return ciphertext;
 }
 //----------------------------------------------------------------------------------------------------
+void wallet2::check_imported_output_asset(const transfer_details& td, size_t index) const
+{
+  const std::string at = " at index " + std::to_string(index);
+  THROW_WALLET_EXCEPTION_IF(td.m_tx.vout.empty(), error::wallet_internal_error, "tx with no outputs" + at);
+  THROW_WALLET_EXCEPTION_IF(td.m_internal_output_index >= td.m_tx.vout.size(), error::wallet_internal_error,
+      "tx output index out of bounds" + at);
+
+  const auto& target = td.m_tx.vout[td.m_internal_output_index].target;
+  if (!std::holds_alternative<cryptonote::tx_out_zyphora>(target))
+  {
+    THROW_WALLET_EXCEPTION_IF(td.m_token_id != crypto::null_tid, error::wallet_internal_error,
+        "Imported output is labelled as a token but is not a token output" + at);
+    return;
+  }
+
+  // The token id, its blinding mask, the amount and the amount mask all derive
+  // from the shared secret between the tx public key and our view key, so they
+  // are recomputed here and never taken from the exporting wallet: it may be
+  // compromised, and what it reports is what the signer is later shown.
+  const auto& zout = var::get<cryptonote::tx_out_zyphora>(target);
+  hw::device& hwdev = m_account.get_device();
+  const cryptonote::account_keys& keys = m_account.get_keys();
+
+  crypto::public_key tx_pub_key;
+  if (!try_get_tx_pub_key_using_td(td, tx_pub_key))
+    tx_pub_key = get_tx_pub_key_from_received_outs(td);
+
+  crypto::key_derivation derivation;
+  THROW_WALLET_EXCEPTION_IF(!hwdev.generate_key_derivation(tx_pub_key, keys.m_view_secret_key, derivation),
+      error::wallet_internal_error, "Failed to generate key derivation for imported token output" + at);
+  std::vector<crypto::key_derivation> additional_derivations;
+  for (const auto& additional : get_additional_tx_pub_keys_from_extra(td.m_tx))
+  {
+    crypto::key_derivation d;
+    if (hwdev.generate_key_derivation(additional, keys.m_view_secret_key, d))
+      additional_derivations.push_back(d);
+  }
+  if (additional_derivations.size() != td.m_tx.vout.size())
+    additional_derivations.clear(); // not one per output: unusable
+
+  const auto received = is_out_to_acc_precomp(m_subaddresses, zout.stealth_address, derivation, additional_derivations,
+      td.m_internal_output_index, hwdev);
+  THROW_WALLET_EXCEPTION_IF(!received, error::wallet_internal_error,
+      "Imported token output does not belong to this wallet" + at);
+
+  uint64_t amount = 0;
+  crypto::token_id token_id{};
+  rct::key amount_mask{}, token_mask{};
+  THROW_WALLET_EXCEPTION_IF(!cryptonote::decode_zyphora_output(keys, zout, received->derivation, td.m_internal_output_index,
+          amount, token_id, amount_mask, token_mask),
+      error::wallet_internal_error, "Imported token output does not decode with this wallet's keys" + at);
+
+  THROW_WALLET_EXCEPTION_IF(token_id == crypto::null_tid || td.m_token_id != token_id, error::wallet_internal_error,
+      "Imported token output has a wrong token id" + at);
+  THROW_WALLET_EXCEPTION_IF(td.m_token_mask != token_mask, error::wallet_internal_error,
+      "Imported token output has a wrong token mask" + at);
+  THROW_WALLET_EXCEPTION_IF(td.m_amount != amount, error::wallet_internal_error,
+      "Imported token output has a wrong amount" + at);
+  THROW_WALLET_EXCEPTION_IF(td.m_mask != amount_mask, error::wallet_internal_error,
+      "Imported token output has a wrong amount mask" + at);
+}
+//----------------------------------------------------------------------------------------------------
 size_t wallet2::import_outputs(const std::pair<size_t, std::vector<tools::wallet2::transfer_details>> &outputs)
 {
   PERF_TIMER(import_outputs);
+
+  // Check every record before any of them is stored, so a file with one bad
+  // record changes nothing.
+  for (size_t i = 0; i < outputs.second.size(); ++i)
+    check_imported_output_asset(outputs.second[i], i + outputs.first);
 
   THROW_WALLET_EXCEPTION_IF(outputs.first > m_transfers.size(), error::wallet_internal_error,
       "Imported outputs omit more outputs that we know of");

@@ -1534,6 +1534,12 @@ private:
     std::pair<size_t, std::vector<transfer_details>> export_outputs(bool all = false) const;
     std::string export_outputs_to_str(bool all = false) const;
     size_t import_outputs(const std::pair<size_t, std::vector<transfer_details>> &outputs);
+    // Checks the asset data of an output record that came from another wallet
+    // (import_outputs) against the output itself, using this wallet's keys: a
+    // token output must decode to the record's token id, token mask, amount
+    // and amount mask, and a native output must not be labelled as a token.
+    // Throws when the record does not match.
+    void check_imported_output_asset(const transfer_details& td, size_t index) const;
     size_t import_outputs_from_str(std::string outputs_st);
     payment_container export_payments() const;
     void import_payments(const payment_container &payments);
