@@ -110,6 +110,11 @@ namespace
   }
 }
 
+bool token_ticker_valid(std::string_view ticker)
+{
+  return token_ticker_ok(ticker) && !token_ticker_reserved(ticker);
+}
+
 bool token_owner_key_ok(const crypto::public_key& owner, std::string& error)
 {
   if (owner == crypto::null_pkey)
@@ -134,6 +139,13 @@ bool token_owner_key_ok(const crypto::public_key& owner, std::string& error)
     return false;
   }
   return true;
+}
+
+std::pair<std::string, std::string> token_text_field_for_json(std::string_view key, std::string_view value)
+{
+  if (valid_utf8(value))
+    return {std::string{key}, std::string{value}};
+  return {std::string{key} + "_hex", oxenc::to_hex(value)};
 }
 
 bool validate_token_descriptor_for_registration(const token_descriptor_base& descriptor, std::string& error)

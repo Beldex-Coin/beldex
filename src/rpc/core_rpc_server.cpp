@@ -45,6 +45,7 @@
 #include "crypto/crypto.h"
 #include "cryptonote_basic/hardfork.h"
 #include "cryptonote_basic/tx_extra.h"
+#include "cryptonote_basic/token_descriptor.h"
 #include "cryptonote_config.h"
 #include "cryptonote_core/beldex_name_system.h"
 #include "cryptonote_core/pos.h"
@@ -738,14 +739,23 @@ namespace cryptonote::rpc {
         {
           tdo["descriptor"] = json{
             {"version", x.descriptor.version},
-            {"ticker", x.descriptor.ticker},
-            {"full_name", x.descriptor.full_name},
-            {"meta_info", x.descriptor.meta_info},
             {"owner", tools::type_to_hex(x.descriptor.owner)},
             {"total_max_supply", x.descriptor.total_max_supply},
             {"current_supply", x.descriptor.current_supply},
             {"decimal_point", x.descriptor.decimal_point}
           };
+          // This descriptor may never have been validated (a transaction in
+          // the pool, or one mined before the token fork), so its text fields
+          // can hold any bytes. Bytes that are not valid UTF-8 would make the
+          // whole reply fail to serialize; report those as "<field>_hex".
+          for (const auto& [key, value] : {
+                  std::pair<std::string_view, std::string_view>{"ticker", x.descriptor.ticker},
+                  {"full_name", x.descriptor.full_name},
+                  {"meta_info", x.descriptor.meta_info}})
+          {
+            auto [json_key, json_value] = cryptonote::token_text_field_for_json(key, value);
+            tdo["descriptor"][std::move(json_key)] = std::move(json_value);
+          }
         }
         set("token", std::move(tdo));
       }
@@ -3897,17 +3907,19 @@ namespace cryptonote::rpc {
     auto& resp = req_resp.response;
 
     auto& db = m_core.get_blockchain_storage().get_db();
-    const auto all_ids = db.get_all_token_ids();
 
-    const uint64_t offset = req.offset;
-    const uint64_t count  = req.count;
+    // This endpoint is public: clamp the page size and let the database do
+    // only the work the page needs instead of materializing every token id.
+    const uint64_t count = std::min(req.count, GET_TOKEN_LIST::MAX_COUNT);
+    uint64_t total_count = 0;
+    const auto page = db.get_token_ids_paged(req.offset, count, total_count);
 
     nlohmann::json token_ids = nlohmann::json::array();
-    for (uint64_t i = offset; i < all_ids.size() && i < offset + count; ++i)
-      token_ids.push_back(tools::type_to_hex(all_ids[i]));
+    for (const auto& id : page)
+      token_ids.push_back(tools::type_to_hex(id));
 
     resp["token_ids"]    = std::move(token_ids);
-    resp["total_count"]  = all_ids.size();
+    resp["total_count"]  = total_count;
     resp["status"]       = STATUS_OK;
   }
 

@@ -233,7 +233,8 @@ namespace
 
         token_display_info info{};
         info.decimal_point = static_cast<uint8_t>(res["decimal_point"].get<unsigned>());
-        if (res.contains("ticker") && res["ticker"].is_string())
+        if (res.contains("ticker") && res["ticker"].is_string() &&
+            cryptonote::token_ticker_valid(res["ticker"].get<std::string>()))
           info.ticker = res["ticker"].get<std::string>();
         result = std::move(info);
 
@@ -8134,7 +8135,7 @@ bool simple_wallet::tokens_by_owner(const std::vector<std::string>& args_)
       if (info_res.contains("owner") && info_res["owner"].get<std::string>() == requested_owner) {
         nlohmann::json out = {
           {"Token ID", info_res.value("token_id", "")},
-          {"ticker", info_res.value("ticker", "")},
+          {"ticker", cryptonote::token_ticker_valid(info_res.value("ticker", "")) ? info_res.value("ticker", "") : ""},
           {"full_name", info_res.value("full_name", "")},
           {"total_max_supply", info_res.value("total_max_supply", (uint64_t)0)},
           {"current_supply", info_res.value("current_supply", (uint64_t)0)},
@@ -8640,6 +8641,7 @@ bool simple_wallet::update_token(const std::vector<std::string>& args_)
     fail_msg_writer() << tr("update_token: meta_info and owner are unchanged, nothing to update");
     return false;
   }
+  const std::string current_meta_info = adb.meta_info;
   adb.meta_info = file_adb.meta_info;
   // Allow transferring ownership if the owner in the JSON file is different
   const crypto::public_key current_owner = adb.owner;
@@ -8688,6 +8690,18 @@ bool simple_wallet::update_token(const std::vector<std::string>& args_)
       owner_notice += "\n  Token ID:      " + tools::type_to_hex(token_id);
       owner_notice += "\n  Current owner: " + tools::type_to_hex(current_owner);
       owner_notice += "\n  New owner:     " + tools::type_to_hex(adb.owner);
+      owner_notice += "\n";
+    }
+    // Show the meta_info that will be signed: when the file omits it, it is the daemon's value.
+    if (adb.meta_info != current_meta_info)
+    {
+      owner_notice += "Meta info will change:";
+      owner_notice += "\n  Current: " + nlohmann::json(current_meta_info).dump();
+      owner_notice += "\n  New:     " + nlohmann::json(adb.meta_info).dump();
+    }
+    else
+    {
+      owner_notice += "Meta info (unchanged): " + nlohmann::json(adb.meta_info).dump();
     }
 
     if (!confirm_and_send_tx({self_info}, ptx_vector, priority == tools::tx_priority_flash, 0, 0, false, owner_notice))
@@ -8697,7 +8711,7 @@ bool simple_wallet::update_token(const std::vector<std::string>& args_)
     success
         << "Token update submitted\n"
         << "  Token ID:     " << tools::type_to_hex(token_id) << "\n"
-        << "  Ticker:       " << adb.ticker << "\n"
+        << "  Ticker:       " << (cryptonote::token_ticker_valid(adb.ticker) ? adb.ticker : "") << "\n"
         << "  Full name:    " << adb.full_name;
     if (owner_changed)
       success << "\n  New owner:    " << tools::type_to_hex(adb.owner);
