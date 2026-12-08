@@ -106,6 +106,7 @@ namespace tools::wallet_rpc {
     {
       std::string token_id;           // Hex-encoded token pubkey
       std::string ticker;             // Token ticker symbol (e.g. "TKN")
+      bool        ticker_verified;    // True if the ticker comes from a registration this wallet scanned; false if the daemon reported it (unverified) or it is unknown
       uint64_t    balance;            // Total balance (atomic units of the token)
       uint64_t    unlocked_balance;   // Spendable balance
 
@@ -691,10 +692,11 @@ namespace tools::wallet_rpc {
       uint64_t unlock_time;               // Number of blocks before the beldex can be spent (0 to not add a lock).
       std::string payment_id;             // (Optional) 64-character hex string to identify a transaction.
       bool get_tx_keys;                   // (Optional) Return the transaction keys after sending.
-      uint64_t below_amount;              // (Optional) Include outputs below this amount.
+      uint64_t below_amount;              // (Optional) Include outputs below this amount, in the swept asset's atomic units (BDX atomic units for a BDX sweep, token atomic units for a token-prefixed address). With sweep_tokens it applies to BDX outputs only.
       bool do_not_relay;                  // (Optional) If true, do not relay this sweep transfer. (Defaults to false)
       bool get_tx_hex;                    // (Optional) return the transactions as hex encoded string. (Defaults to false)
       bool get_tx_metadata;               // (Optional) return the transaction metadata as a string. (Defaults to false)
+      bool sweep_tokens;                  // (Optional) If true and the address has no asset prefix, sweep all tokens along with BDX. (Defaults to false: BDX only)
 
       KV_MAP_SERIALIZABLE
     };

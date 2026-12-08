@@ -1151,28 +1151,13 @@ std::vector<TokenBalanceInfo> WalletImpl::tokenBalances(uint32_t accountIndex) c
         // The registration this wallet scanned is checked against the token
         // id, so it always wins. The daemon's reply is not checked and is used
         // only when the wallet has not seen the registration; the entry then
-        // stays marked unverified.
-        if (const auto validated = w->get_validated_token_info(token_id))
+        // stays marked unverified. Best-effort: balances are kept even if no
+        // ticker/decimal-point information is available right now.
+        if (const auto info = w->get_token_display_info(token_id))
         {
-            entry.ticker = validated->ticker;
-            entry.decimalPoint = validated->decimal_point;
-            entry.verified = true;
-        }
-        else
-        {
-            try
-            {
-                nlohmann::json info_req = nlohmann::json::object();
-                info_req["token_id"] = entry.tokenId;
-                const nlohmann::json info_res = w->json_rpc("get_token_info", info_req);
-                entry.ticker = info_res.value("ticker", "");
-                entry.decimalPoint = static_cast<uint8_t>(info_res.value("decimal_point", 0));
-            }
-            catch (const std::exception&)
-            {
-                // Best-effort metadata lookup: keep balances even if the daemon
-                // cannot supply ticker/decimal-point information right now.
-            }
+            entry.ticker = info->ticker;
+            entry.decimalPoint = info->decimal_point;
+            entry.verified = info->verified;
         }
 
         result.push_back(std::move(entry));
@@ -1188,11 +1173,6 @@ std::vector<tokenInfo>* WalletImpl::TokensByOwner(const std::string& owner) cons
     try
     {
         auto w = wallet();
-
-        nlohmann::json list_req = nlohmann::json::object();
-        list_req["offset"] = 0;
-        list_req["count"] = 1000000;
-        const auto list_res = w->json_rpc("get_token_list", list_req);
 
         std::string requested_owner = tools::type_to_hex(
                 w->get_account().get_keys().m_account_address.m_spend_public_key);
@@ -1212,20 +1192,10 @@ std::vector<tokenInfo>* WalletImpl::TokensByOwner(const std::string& owner) cons
             }
         }
 
-        if (!list_res.contains("token_ids") || !list_res["token_ids"].is_array())
+        // The daemon filters by owner and returns each token's state; the
+        // wallet pages through the list until its total_count is reached.
+        for (const auto& info_res : w->get_tokens_by_owner(requested_owner))
         {
-            setStatusError(tr("Invalid daemon response when requesting token list"));
-            return tokens;
-        }
-
-        for (const auto& token_id_val : list_res["token_ids"])
-        {
-            const std::string token_id_hex = token_id_val.get<std::string>();
-            const nlohmann::json info_res = w->json_rpc("get_token_info", {{"token_id", token_id_hex}});
-
-            if (!info_res.contains("owner") || info_res["owner"].get<std::string>() != requested_owner)
-                continue;
-
             auto& info = tokens->emplace_back();
             info.token_id = info_res.value("token_id", "");
             info.ticker = info_res.value("ticker", "");
@@ -2167,7 +2137,11 @@ PendingTransaction *WalletImpl::createSweepAllTransaction(std::optional<std::str
         std::string extra_nonce;
         std::optional<crypto::token_id> requested_token_id;
         const bool native_only = is_native_sweep_request(token_id);
-        if (token_id && !native_only) {
+        // tokens are swept together with BDX only on an explicit "all"/"all_assets":
+        // a sweep that does not mention tokens must keep meaning BDX only
+        const bool sweep_all_tokens = token_id &&
+                (*token_id == "all" || *token_id == "ALL" || *token_id == "all_assets");
+        if (token_id && !native_only && !sweep_all_tokens) {
             crypto::token_id parsed_token_id = crypto::null_tid;
             if (!tools::hex_to_type(*token_id, parsed_token_id)) {
                 setStatusError(tr("Invalid token id"));
@@ -2176,9 +2150,9 @@ PendingTransaction *WalletImpl::createSweepAllTransaction(std::optional<std::str
             requested_token_id = parsed_token_id;
         }
         const auto selection_mode =
-                requested_token_id ? tools::wallet2::sweep_selection_mode::native_only :
-                (native_only ? tools::wallet2::sweep_selection_mode::native_only :
-                               tools::wallet2::sweep_selection_mode::native_and_all_tokens);
+                (!requested_token_id && sweep_all_tokens)
+                    ? tools::wallet2::sweep_selection_mode::native_and_all_tokens
+                    : tools::wallet2::sweep_selection_mode::native_only;
 
         std::string addr = dst_addr ? *dst_addr : w->get_subaddress_as_str({0, 0});
         if (!cryptonote::get_account_address_from_str(info, w->nettype(), addr)){

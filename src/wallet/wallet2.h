@@ -891,6 +891,28 @@ private:
     // over the daemon's get_token_info reply, which is unauthenticated.
     std::optional<token_cache_entry> get_validated_token_info(const crypto::token_id& token_id) const;
 
+    // Display-only token metadata, shared by the CLI, the wallet API and the
+    // wallet RPC. Never scale an amount the user enters with this: use
+    // parse_verified_token_amount for that.
+    struct token_display_info
+    {
+      uint8_t decimal_point = 0;
+      std::string ticker;
+      bool verified = false; // true: from a registration this wallet scanned; false: reported by the daemon
+    };
+    // Reads the display fields of a daemon get_token_info reply. The reply is
+    // unauthenticated, so the result is always marked unverified. nullopt if
+    // the reply has no usable decimal point.
+    static std::optional<token_display_info> parse_unverified_token_info(const nlohmann::json& reply);
+    // Ticker and decimal point of a token, looked up in this order:
+    //  1. the registration this wallet scanned (verified, no daemon call);
+    //  2. an earlier daemon reply remembered by this wallet object;
+    //  3. the daemon's get_token_info (unverified; remembered for next time).
+    // nullopt if the wallet has not scanned the registration and the daemon is
+    // unreachable or does not know the token; that result is not remembered,
+    // so the next call asks again.
+    std::optional<token_display_info> get_token_display_info(const crypto::token_id& token_id);
+
     // What the token operation carried in an unsigned transaction's extra will
     // do once signed. Decoded from the extra itself (the bytes that get signed),
     // never from tx_type alone, so a cold-signing prompt can show it.
@@ -923,6 +945,11 @@ private:
     // Totals of what a set of pending transactions sends, split by asset:
     // `native` is BDX, `tokens` holds one total per token id. Change is not
     // counted. Amounts of different assets are never added together.
+    // Throws unless every destination the fee is to be subtracted from exists and
+    // receives BDX. The fee is paid in BDX, so it cannot come out of a token amount.
+    static void check_fee_subtractable_destinations(const std::vector<cryptonote::tx_destination_entry>& dsts,
+        const unique_index_container& subtract_fee_from_outputs);
+
     static void get_pending_amounts_by_asset(const std::vector<pending_tx>& ptx_vector, uint64_t& native,
         std::map<crypto::token_id, uint64_t>& tokens);
     std::optional<uint8_t> get_verified_token_decimal_point(const crypto::token_id& token_id) const;
@@ -1534,6 +1561,12 @@ private:
     std::pair<size_t, std::vector<transfer_details>> export_outputs(bool all = false) const;
     std::string export_outputs_to_str(bool all = false) const;
     size_t import_outputs(const std::pair<size_t, std::vector<transfer_details>> &outputs);
+    // Checks the asset data of an output record that came from another wallet
+    // (import_outputs) against the output itself, using this wallet's keys: a
+    // token output must decode to the record's token id, token mask, amount
+    // and amount mask, and a native output must not be labelled as a token.
+    // Throws when the record does not match.
+    void check_imported_output_asset(const transfer_details& td, size_t index) const;
     size_t import_outputs_from_str(std::string outputs_st);
     payment_container export_payments() const;
     void import_payments(const payment_container &payments);
@@ -1686,6 +1719,21 @@ private:
     {
       return m_http_client.json_rpc(command, params);
     }
+
+    /// Page size used when listing an owner's tokens.
+    static constexpr uint64_t TOKEN_LIST_PAGE_SIZE = 500;
+
+    /// Collects every token owned by `owner_hex` (hex spend public key) by
+    /// paging through the daemon's get_token_list until its `total_count` is
+    /// reached. `fetch_page` performs one get_token_list call with the given
+    /// params. Each returned entry is one object of the daemon's `tokens`
+    /// array. The daemon's reply is untrusted: a malformed reply or a page
+    /// larger than requested throws std::runtime_error.
+    static std::vector<nlohmann::json> collect_owned_tokens(const std::string& owner_hex,
+        const std::function<nlohmann::json(const nlohmann::json& params)>& fetch_page);
+
+    /// collect_owned_tokens against the connected daemon.
+    std::vector<nlohmann::json> get_tokens_by_owner(const std::string& owner_hex);
 
     bool set_ring_database(fs::path filename);
     const fs::path& get_ring_database() const { return m_ring_database; }
@@ -1988,6 +2036,10 @@ private:
     // token_id -> chain-validated metadata (decimal point, ticker), filled
     // from token registrations this wallet scanned. Persisted in the cache.
     std::unordered_map<crypto::token_id, token_cache_entry> m_token_descriptors;
+    // token_id -> metadata a daemon reported for a token whose registration
+    // this wallet has not scanned. Unverified, display only, not persisted.
+    std::mutex m_unverified_token_info_mutex;
+    std::unordered_map<crypto::token_id, token_display_info> m_unverified_token_info;
     payment_container m_payments;
     std::unordered_map<crypto::key_image, size_t> m_key_images;
     std::unordered_map<crypto::public_key, size_t> m_pub_keys;

@@ -201,7 +201,9 @@ namespace cryptonote
 
     enum class sweep_type_t { stake, register_stake, all_or_below, single };
     bool sweep_main_internal(sweep_type_t sweep_type, std::vector<tools::wallet2::pending_tx> &ptx_vector, cryptonote::address_parse_info const &dest, bool flash);
-    bool sweep_main(uint32_t account, uint64_t below, Transfer transfer_type, const std::vector<std::string> &args, bool plain_address_sweeps_all_tokens = false);
+    // below_str: optional sweep_below threshold, kept as the typed string so it can be
+    // scaled by the swept asset's decimals once the target asset is known
+    bool sweep_main(uint32_t account, std::optional<std::string> below_str, Transfer transfer_type, const std::vector<std::string> &args, bool allow_all_assets = false);
     bool sweep_all(const std::vector<std::string> &args);
     bool sweep_account(const std::vector<std::string> &args);
     bool sweep_below(const std::vector<std::string> &args);

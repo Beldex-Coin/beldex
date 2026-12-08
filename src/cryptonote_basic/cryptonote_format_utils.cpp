@@ -1702,7 +1702,8 @@ namespace cryptonote
     {
       serialization::binary_string_archiver ba;
       const size_t inputs = t.vin.size();
-      const size_t outputs = t.vout.size();
+      // the base holds one entry per native output only, exactly as the tx serializer writes it
+      const size_t outputs = t.native_output_count();
       tt.rct_signatures.serialize_rctsig_base(ba, inputs, outputs); // throws on error (good)
       cryptonote::get_blob_hash(ba.str(), hashes[1]);
     }
@@ -1754,7 +1755,7 @@ namespace cryptonote
       transaction &tt = const_cast<transaction&>(t);
       serialization::binary_string_archiver ba;
       try {
-        tt.rct_signatures.serialize_rctsig_base(ba, t.vin.size(), t.vout.size());
+        tt.rct_signatures.serialize_rctsig_base(ba, t.vin.size(), t.native_output_count());
       } catch (const std::exception& e) {
         LOG_ERROR("Failed to serialize rct signatures base: " << e.what());
         return false;

@@ -45,6 +45,7 @@
 #include "crypto/crypto.h"
 #include "cryptonote_basic/hardfork.h"
 #include "cryptonote_basic/tx_extra.h"
+#include "cryptonote_basic/token_descriptor.h"
 #include "cryptonote_config.h"
 #include "cryptonote_core/beldex_name_system.h"
 #include "cryptonote_core/pos.h"
@@ -738,14 +739,23 @@ namespace cryptonote::rpc {
         {
           tdo["descriptor"] = json{
             {"version", x.descriptor.version},
-            {"ticker", x.descriptor.ticker},
-            {"full_name", x.descriptor.full_name},
-            {"meta_info", x.descriptor.meta_info},
             {"owner", tools::type_to_hex(x.descriptor.owner)},
             {"total_max_supply", x.descriptor.total_max_supply},
             {"current_supply", x.descriptor.current_supply},
             {"decimal_point", x.descriptor.decimal_point}
           };
+          // This descriptor may never have been validated (a transaction in
+          // the pool, or one mined before the token fork), so its text fields
+          // can hold any bytes. Bytes that are not valid UTF-8 would make the
+          // whole reply fail to serialize; report those as "<field>_hex".
+          for (const auto& [key, value] : {
+                  std::pair<std::string_view, std::string_view>{"ticker", x.descriptor.ticker},
+                  {"full_name", x.descriptor.full_name},
+                  {"meta_info", x.descriptor.meta_info}})
+          {
+            auto [json_key, json_value] = cryptonote::token_text_field_for_json(key, value);
+            tdo["descriptor"][std::move(json_key)] = std::move(json_value);
+          }
         }
         set("token", std::move(tdo));
       }
@@ -3896,18 +3906,90 @@ namespace cryptonote::rpc {
     auto& req  = req_resp.request;
     auto& resp = req_resp.response;
 
-    auto& db = m_core.get_blockchain_storage().get_db();
-    const auto all_ids = db.get_all_token_ids();
+    const bool filter_owner = !req.owner.empty();
+    crypto::public_key owner{};
+    if (filter_owner && (req.owner.size() != 64 || !oxenc::is_hex(req.owner) || !tools::hex_to_type(req.owner, owner)))
+      throw rpc_error{ERROR_WRONG_PARAM, "owner must be a 64-character hex public key"};
 
+    auto& blockchain = m_core.get_blockchain_storage();
+    auto& db = blockchain.get_db();
+    // A block's token state is written after the block itself, both under the
+    // blockchain lock. The owner index below is keyed by the chain tip, so the
+    // tip and the token state it is built from must belong together: take the
+    // lock before the snapshot, so the snapshot cannot fall between the two
+    // writes. Released as soon as the index has answered.
+    std::unique_lock chain_lock{blockchain, std::defer_lock};
+    if (filter_owner)
+      chain_lock.lock();
+    cryptonote::db_rtxn_guard snapshot{db};
     const uint64_t offset = req.offset;
-    const uint64_t count  = req.count;
+    // This endpoint is public: clamp the page size, whatever the page carries.
+    const uint64_t count = std::min(req.count, GET_TOKEN_LIST::MAX_COUNT);
 
     nlohmann::json token_ids = nlohmann::json::array();
-    for (uint64_t i = offset; i < all_ids.size() && i < offset + count; ++i)
-      token_ids.push_back(tools::type_to_hex(all_ids[i]));
+    nlohmann::json tokens = nlohmann::json::array();
+    uint64_t total_count = 0;
+
+    const auto load_state = [&db](const crypto::token_id& id) {
+      cryptonote::token_consensus_state state{};
+      std::string reason;
+      if (!cryptonote::load_token_state(db, id, state, reason))
+        throw rpc_error{ERROR_INTERNAL, "Failed to load token state for " + tools::type_to_hex(id) + ": " + reason};
+      return state;
+    };
+    const auto add_to_page = [&](const crypto::token_id& id, const cryptonote::token_consensus_state& state) {
+      std::string id_hex = tools::type_to_hex(id);
+      if (req.include_info)
+      {
+        tokens.push_back({
+          {"token_id",           id_hex},
+          {"ticker",             state.descriptor.ticker},
+          {"full_name",          state.descriptor.full_name},
+          {"owner",              tools::type_to_hex(state.descriptor.owner)},
+          {"current_supply",     state.current_supply},
+          {"total_max_supply",   state.total_max_supply},
+          {"total_minted",       state.total_minted},
+          {"remaining_mintable", state.total_max_supply > state.total_minted
+              ? state.total_max_supply - state.total_minted : 0},
+          {"decimal_point",      state.descriptor.decimal_point},
+          {"meta_info",          state.descriptor.meta_info},
+        });
+      }
+      token_ids.push_back(std::move(id_hex));
+    };
+
+    if (!filter_owner)
+    {
+      // Every token matches: let the database do only the work the page needs
+      // instead of materializing every token id.
+      for (const auto& id : db.get_token_ids_paged(offset, count, total_count))
+        add_to_page(id, req.include_info ? load_state(id) : cryptonote::token_consensus_state{});
+    }
+    else
+    {
+      // There is no owner index in the database: the owner lives in each
+      // token's state, so finding an owner's tokens means loading the state of
+      // every token. This endpoint is public, so that scan runs once per chain
+      // tip and is reused; a request then only pays for its own page.
+      // offset/count/total_count apply to the matching tokens.
+      const crypto::hash tip = blockchain.get_tail_id();
+      const auto owned = m_token_owner_index.owned_by(tip, owner, [&](token_owner_index::owner_map& owners) {
+        for (const auto& id : db.get_all_token_ids())
+          owners[load_state(id).descriptor.owner].push_back(id);
+      });
+      chain_lock.unlock();
+
+      total_count = owned.size();
+      const uint64_t first = std::min<uint64_t>(offset, total_count);
+      const uint64_t last = first + std::min<uint64_t>(count, total_count - first);
+      for (uint64_t i = first; i < last; ++i)
+        add_to_page(owned[i], req.include_info ? load_state(owned[i]) : cryptonote::token_consensus_state{});
+    }
 
     resp["token_ids"]    = std::move(token_ids);
-    resp["total_count"]  = all_ids.size();
+    if (req.include_info)
+      resp["tokens"]     = std::move(tokens);
+    resp["total_count"]  = total_count;
     resp["status"]       = STATUS_OK;
   }
 

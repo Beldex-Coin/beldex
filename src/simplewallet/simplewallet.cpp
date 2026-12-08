@@ -184,78 +184,15 @@ namespace
     return true;
   }
 
-  struct token_display_info
-  {
-    uint8_t decimal_point = 0;
-    std::string ticker;
-  };
-
-  std::mutex token_display_cache_mutex;
-  std::unordered_map<crypto::token_id, std::optional<token_display_info>> token_display_cache;
+  using token_display_info = tools::wallet2::token_display_info;
 
   // Display-only token metadata. Amounts the user types are never scaled with
-  // this: they go through wallet2::parse_verified_token_amount.
+  // this: they go through wallet2::parse_verified_token_amount. The lookup
+  // (scanned registration first, then the unverified daemon reply) is shared
+  // with the wallet API and the wallet RPC.
   std::optional<token_display_info> get_token_display_info(tools::wallet2& wallet, const crypto::token_id& token_id)
   {
-    // The wallet's own chain-validated metadata always wins, and is checked
-    // before the cache: the cache may still hold an unverified daemon value
-    // fetched before the wallet scanned the token's registration, and must
-    // not shadow the verified one. The decimal point is committed into the
-    // token_id (get_or_calculate_token_id hashes the whole descriptor), so a
-    // value recorded from a scanned registration cannot be spoofed.
-    if (const auto validated = wallet.get_validated_token_info(token_id))
-    {
-      token_display_info info{};
-      info.decimal_point = validated->decimal_point;
-      info.ticker        = validated->ticker;
-      return info;
-    }
-
-    {
-      std::lock_guard lock{token_display_cache_mutex};
-      auto it = token_display_cache.find(token_id);
-      if (it != token_display_cache.end())
-        return it->second;
-    }
-
-    std::optional<token_display_info> result;
-
-    // The wallet has not seen the registration: fall back to the
-    // unauthenticated get_token_info RPC, for display only.
-    {
-      try
-      {
-        const std::string token_hex = tools::type_to_hex(token_id);
-        const auto res = wallet.json_rpc("get_token_info", {{"token_id", token_hex}});
-
-        if (!res.contains("decimal_point") || !res["decimal_point"].is_number_unsigned())
-          return std::nullopt;
-
-        token_display_info info{};
-        info.decimal_point = static_cast<uint8_t>(res["decimal_point"].get<unsigned>());
-        if (res.contains("ticker") && res["ticker"].is_string())
-          info.ticker = res["ticker"].get<std::string>();
-        result = std::move(info);
-
-        MWARNING("Token " << token_hex << " decimals came from the daemon (unverified): the wallet "
-                 "has not scanned this token's registration, so a malicious node could misreport its "
-                 "decimal point. Displayed amounts for this token may be wrong; sending, minting and "
-                 "burning it are refused until the registration is scanned.");
-      }
-      catch (const std::exception&)
-      {
-        return std::nullopt;
-      }
-    }
-
-    // Only cache successful lookups: the token may not be registered on the
-    // daemon yet right after deployment, so a negative result must be retried
-    // on the next call rather than sticking for the rest of the session.
-    {
-      std::lock_guard lock{token_display_cache_mutex};
-      token_display_cache[token_id] = result;
-    }
-    return result;
+    return wallet.get_token_display_info(token_id);
   }
 
   struct received_token_info
@@ -376,11 +313,11 @@ namespace
   const char* USAGE_TRANSFER("transfer [index=<N1>[,<N2>,...]] [flash|unimportant] (<URI> | <tokenid:address> <amount>) [subtractfeefrom=<D0>[,<D1>,all,...]] [<payment_id>]");
   const char* USAGE_LOCKED_TRANSFER("locked_transfer [index=<N1>[,<N2>,...]] [<priority>] (<URI> | <addr> <amount>) <lockblocks> [<payment_id (obsolete)>]");
   const char* USAGE_LOCKED_SWEEP_ALL("locked_sweep_all [index=<N1>[,<N2>,...] | index=all] [<priority>] [<address|bdx:address|token_id:address>] <lockblocks> [<payment_id (obsolete)>]");
-  const char* USAGE_SWEEP_ALL("sweep_all [index=<N1>[,<N2>,...] | index=all] [flash|unimportant] [outputs=<N>] [<address|bdx:address|token_id:address> [<payment_id (obsolete)>]]");
+  const char* USAGE_SWEEP_ALL("sweep_all [index=<N1>[,<N2>,...] | index=all] [flash|unimportant] [outputs=<N>] [all_assets] [<address|bdx:address|token_id:address> [<payment_id (obsolete)>]]");
   const char* USAGE_SWEEP_BELOW("sweep_below <amount_threshold> [index=<N1>[,<N2>,...]] [flash|unimportant] [<address|bdx:address|token_id:address> [<payment_id (obsolete)>]]");
   const char* USAGE_SWEEP_SINGLE("sweep_single [flash|unimportant] [outputs=<N>] <key_image> <address|bdx:address|token_id:address> [<payment_id (obsolete)>]");
   const char* USAGE_SWEEP_UNMIXABLE("sweep_unmixable [<token_id>]");
-  const char* USAGE_SWEEP_ACCOUNT("sweep_account <account> [index=<N1>[,<N2>,...] | index=all] [<priority>] [<ring_size>] [outputs=<N>] <address|bdx:address|token_id:address> [<payment_id (obsolete)>]");
+  const char* USAGE_SWEEP_ACCOUNT("sweep_account <account> [index=<N1>[,<N2>,...] | index=all] [<priority>] [<ring_size>] [outputs=<N>] [all_assets] <address|bdx:address|token_id:address> [<payment_id (obsolete)>]");
   const char* USAGE_SIGN_TRANSFER("sign_transfer [export_raw]");
   const char* USAGE_SET_LOG("set_log <level>|{+,-,}<categories>");
   const char* USAGE_ACCOUNT("account\n"
@@ -6648,7 +6585,7 @@ bool simple_wallet::locked_transfer(const std::vector<std::string> &args_)
 //----------------------------------------------------------------------------------------------------
 bool simple_wallet::locked_sweep_all(const std::vector<std::string> &args_)
 {
-  return sweep_main(m_current_subaddress_account, 0, Transfer::Locked, args_, true);
+  return sweep_main(m_current_subaddress_account, std::nullopt, Transfer::Locked, args_, true);
 }
 //----------------------------------------------------------------------------------------------------
 bool simple_wallet::register_master_node(const std::vector<std::string> &args_)
@@ -8093,17 +8030,6 @@ bool simple_wallet::tokens_by_owner(const std::vector<std::string>& args_)
     return true;
   }
 
-  nlohmann::json list_res;
-  try {
-    nlohmann::json list_req = nlohmann::json::object();
-    list_req["offset"] = 0;
-    list_req["count"] = 1000000;
-    list_res = m_wallet->json_rpc("get_token_list", list_req);
-  } catch (const std::exception& e) {
-    fail_msg_writer() << "Failed to fetch token list from daemon: " << e.what();
-    return true;
-  }
-
   std::string requested_owner = tools::type_to_hex(m_wallet->get_account().get_keys().m_account_address.m_spend_public_key);
   if (!args_.empty())
   {
@@ -8121,31 +8047,25 @@ bool simple_wallet::tokens_by_owner(const std::vector<std::string>& args_)
     }
   }
 
-  if (list_res.contains("token_ids")) {
-    for (const auto& token_id_val : list_res["token_ids"]) {
-      std::string token_id_hex = token_id_val.get<std::string>();
-      
-      nlohmann::json info_res;
-      if (!get_token_info(token_id_hex, info_res)) {
-        fail_msg_writer() << tr("Failed to fetch token info from daemon for token: ") << token_id_hex;
-        continue;
-      }
-
-      if (info_res.contains("owner") && info_res["owner"].get<std::string>() == requested_owner) {
-        nlohmann::json out = {
-          {"Token ID", info_res.value("token_id", "")},
-          {"ticker", info_res.value("ticker", "")},
-          {"full_name", info_res.value("full_name", "")},
-          {"total_max_supply", info_res.value("total_max_supply", (uint64_t)0)},
-          {"current_supply", info_res.value("current_supply", (uint64_t)0)},
-          {"total_minted", info_res.value("total_minted", (uint64_t)0)},
-          {"remaining_mintable", info_res.value("remaining_mintable", (uint64_t)0)},
-          {"decimal_point", info_res.value("decimal_point", 0)},
-          {"meta_info", info_res.value("meta_info", "")}
-        };
-        success_msg_writer() << out.dump(2);
-      }
+  // The daemon filters by owner and returns each token's state; the wallet
+  // pages through the list until the daemon's total_count is reached.
+  try {
+    for (const auto& info : m_wallet->get_tokens_by_owner(requested_owner)) {
+      nlohmann::json out = {
+        {"Token ID", info.value("token_id", "")},
+        {"ticker", info.value("ticker", "")},
+        {"full_name", info.value("full_name", "")},
+        {"total_max_supply", info.value("total_max_supply", (uint64_t)0)},
+        {"current_supply", info.value("current_supply", (uint64_t)0)},
+        {"total_minted", info.value("total_minted", (uint64_t)0)},
+        {"remaining_mintable", info.value("remaining_mintable", (uint64_t)0)},
+        {"decimal_point", info.value("decimal_point", 0)},
+        {"meta_info", info.value("meta_info", "")}
+      };
+      success_msg_writer() << out.dump(2);
     }
+  } catch (const std::exception& e) {
+    fail_msg_writer() << tr("Failed to fetch token list from daemon: ") << e.what();
   }
 
   return true;
@@ -9016,12 +8936,12 @@ bool simple_wallet::sweep_main_internal(sweep_type_t sweep_type, std::vector<too
   return true;
 }
 
-bool simple_wallet::sweep_main(uint32_t account, uint64_t below, Transfer transfer_type, const std::vector<std::string> &args_, bool plain_address_sweeps_all_tokens)
+bool simple_wallet::sweep_main(uint32_t account, std::optional<std::string> below_str, Transfer transfer_type, const std::vector<std::string> &args_, bool allow_all_assets)
 {
   CHECK_IF_BACKGROUND_SYNCING("cannot sweep");
-  auto print_usage = [this, account, below]()
+  auto print_usage = [this, account, &below_str]()
   {
-    if (below)
+    if (below_str)
     {
       PRINT_USAGE(USAGE_SWEEP_BELOW);
     }
@@ -9114,6 +9034,22 @@ bool simple_wallet::sweep_main(uint32_t account, uint64_t below, Transfer transf
     }
   }
 
+  // By default a sweep moves BDX only; tokens are swept together with BDX only on an
+  // explicit "all_assets", so integrations and habits from before the token fork keep
+  // their meaning and token dust cannot change what a plain sweep does
+  bool sweep_all_tokens = false;
+  if (!local_args.empty() && local_args[0] == "all_assets")
+  {
+    if (!allow_all_assets)
+    {
+      fail_msg_writer() << tr("all_assets is not supported for this command");
+      print_usage();
+      return true;
+    }
+    sweep_all_tokens = true;
+    local_args.erase(local_args.begin());
+  }
+
   std::vector<uint8_t> extra;
   if (local_args.size() >= 2)
   {
@@ -9149,6 +9085,35 @@ bool simple_wallet::sweep_main(uint32_t account, uint64_t below, Transfer transf
   if (parsed_token_id != crypto::null_tid)
     requested_token_id = parsed_token_id;
 
+  if (sweep_all_tokens && address_mode != token_prefixed_address_mode::plain_address)
+  {
+    fail_msg_writer() << tr("all_assets cannot be combined with an asset-prefixed address");
+    print_usage();
+    return true;
+  }
+
+  // Scale the sweep_below threshold by the asset it applies to: BDX decimals for a native
+  // sweep, the token's chain-verified decimal point for a token sweep. The verified
+  // registration is the only trusted source for token decimals, never the daemon.
+  uint64_t below = 0;
+  if (below_str)
+  {
+    if (requested_token_id)
+    {
+      std::string err;
+      if (!m_wallet->parse_verified_token_amount(*requested_token_id, *below_str, below, err))
+      {
+        fail_msg_writer() << tr("invalid amount threshold: ") << err;
+        return true;
+      }
+    }
+    else if (!cryptonote::parse_amount(below, *below_str))
+    {
+      fail_msg_writer() << tr("invalid amount threshold");
+      return true;
+    }
+  }
+
   cryptonote::address_parse_info info;
   if (!cryptonote::get_account_address_from_str(info, m_wallet->nettype(), parsed_address))
   {
@@ -9173,7 +9138,7 @@ bool simple_wallet::sweep_main(uint32_t account, uint64_t below, Transfer transf
   try
   {
     const auto selection_mode =
-        plain_address_sweeps_all_tokens && address_mode == token_prefixed_address_mode::plain_address
+        sweep_all_tokens && address_mode == token_prefixed_address_mode::plain_address
             ? tools::wallet2::sweep_selection_mode::native_and_all_tokens
             : tools::wallet2::sweep_selection_mode::native_only;
     auto ptx_vector = m_wallet->create_transactions_all(below, info.address, info.is_subaddress, outputs, cryptonote::TX_OUTPUT_DECOYS, unlock_block /* unlock_time */, priority, extra, account, subaddr_indices, requested_token_id, cryptonote::txtype::standard, selection_mode);
@@ -9303,7 +9268,7 @@ bool simple_wallet::sweep_single(const std::vector<std::string> &args_)
 bool simple_wallet::sweep_all(const std::vector<std::string> &args_)
 {
   CHECK_IF_BACKGROUND_SYNCING("cannot sweep");
-  return sweep_main(m_current_subaddress_account, 0, Transfer::Normal, args_, true);
+  return sweep_main(m_current_subaddress_account, std::nullopt, Transfer::Normal, args_, true);
 }
 //----------------------------------------------------------------------------------------------------
 bool simple_wallet::sweep_account(const std::vector<std::string> &args_)
@@ -9323,25 +9288,21 @@ bool simple_wallet::sweep_account(const std::vector<std::string> &args_)
   }
   local_args.erase(local_args.begin());
 
-  sweep_main(account, 0, Transfer::Normal, local_args, true);
+  sweep_main(account, std::nullopt, Transfer::Normal, local_args, true);
   return true;
 }
 //----------------------------------------------------------------------------------------------------
 bool simple_wallet::sweep_below(const std::vector<std::string> &args_)
 {
   CHECK_IF_BACKGROUND_SYNCING("cannot sweep");
-  uint64_t below = 0;
   if (args_.size() < 1)
   {
     fail_msg_writer() << tr("missing threshold amount");
     return true;
   }
-  if (!cryptonote::parse_amount(below, args_[0]))
-  {
-    fail_msg_writer() << tr("invalid amount threshold");
-    return true;
-  }
-  return sweep_main(m_current_subaddress_account, below, Transfer::Normal, std::vector<std::string>(++args_.begin(), args_.end()));
+  // the threshold is parsed inside sweep_main, where the swept asset (and with it the
+  // decimal point the amount must be scaled by) is known
+  return sweep_main(m_current_subaddress_account, args_[0], Transfer::Normal, std::vector<std::string>(++args_.begin(), args_.end()));
 }
 //----------------------------------------------------------------------------------------------------
 bool simple_wallet::accept_loaded_tx(const std::function<size_t()> get_num_txes, const std::function<const wallet::tx_construction_data&(size_t)> &get_tx, const std::string &extra_message)

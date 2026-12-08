@@ -43,6 +43,7 @@
 #include "p2p/net_node.h"
 #include "cryptonote_protocol/cryptonote_protocol_handler.h"
 #include "rpc/common/rpc_command.h"
+#include "token_owner_index.h"
 
 #if defined(BELDEX_ENABLE_INTEGRATION_TEST_HOOKS)
 #include "common/beldex_integration_test_hooks.h"
@@ -283,6 +284,7 @@ private:
     bool use_bootstrap_daemon_if_necessary(const typename COMMAND_TYPE::request& req, typename COMMAND_TYPE::response& res);
 
     core& m_core;
+    token_owner_index m_token_owner_index; // owner filter of get_token_list, rebuilt once per chain tip
     nodetool::node_server<cryptonote::t_cryptonote_protocol_handler<cryptonote::core> >& m_p2p;
     std::shared_mutex m_bootstrap_daemon_mutex;
     std::atomic<bool> m_should_use_bootstrap_daemon;

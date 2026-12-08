@@ -410,7 +410,9 @@ namespace cryptonote::rpc {
   void parse_request(GET_TOKEN_LIST& token_list, rpc_input in) {
     get_values(in,
         "count", token_list.request.count,
-        "offset", token_list.request.offset);
+        "include_info", token_list.request.include_info,
+        "offset", token_list.request.offset,
+        "owner", token_list.request.owner);
   }
 
   void parse_request(GET_QUORUM_STATE& qs, rpc_input in) {

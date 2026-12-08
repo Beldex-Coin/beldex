@@ -1578,12 +1578,127 @@ std::optional<cryptonote::subaddress_index> wallet2::get_subaddress_index(const 
   return index->second;
 }
 //----------------------------------------------------------------------------------------------------
+std::vector<nlohmann::json> wallet2::collect_owned_tokens(const std::string& owner_hex,
+    const std::function<nlohmann::json(const nlohmann::json& params)>& fetch_page)
+{
+  const auto bad_reply = [](const std::string& what) {
+    return std::runtime_error{"Invalid daemon response to get_token_list: " + what};
+  };
+
+  std::vector<nlohmann::json> owned;
+  uint64_t offset = 0;
+  while (true)
+  {
+    const nlohmann::json page = fetch_page({
+        {"owner", owner_hex},
+        {"include_info", true},
+        {"offset", offset},
+        {"count", TOKEN_LIST_PAGE_SIZE}});
+
+    const auto tokens_it = page.is_object() ? page.find("tokens") : page.end();
+    if (tokens_it == page.end() || !tokens_it->is_array())
+      throw std::runtime_error{"The daemon did not return token details from get_token_list; it is too old to list tokens by owner, please update it"};
+    if (tokens_it->size() > TOKEN_LIST_PAGE_SIZE)
+      throw bad_reply("page larger than requested");
+
+    const auto total_it = page.find("total_count");
+    if (total_it == page.end() || !total_it->is_number_unsigned())
+      throw bad_reply("bad or missing field 'total_count'");
+    const uint64_t total_count = total_it->get<uint64_t>();
+
+    for (const auto& entry : *tokens_it)
+    {
+      if (!entry.is_object())
+        throw bad_reply("token entry is not an object");
+      const auto owner_it = entry.find("owner");
+      if (owner_it == entry.end() || !owner_it->is_string())
+        throw bad_reply("bad or missing field 'owner'");
+      // Don't rely on the daemon having applied the filter.
+      if (owner_it->get<std::string>() == owner_hex)
+        owned.push_back(entry);
+    }
+
+    offset += tokens_it->size();
+    if (tokens_it->empty() || offset >= total_count)
+      break;
+  }
+  return owned;
+}
+//----------------------------------------------------------------------------------------------------
+std::vector<nlohmann::json> wallet2::get_tokens_by_owner(const std::string& owner_hex)
+{
+  return collect_owned_tokens(owner_hex, [this](const nlohmann::json& params) {
+    return json_rpc("get_token_list", params);
+  });
+}
+//----------------------------------------------------------------------------------------------------
 std::optional<wallet2::token_cache_entry> wallet2::get_validated_token_info(const crypto::token_id& token_id) const
 {
   auto it = m_token_descriptors.find(token_id);
   if (it == m_token_descriptors.end())
     return std::nullopt;
   return it->second;
+}
+//----------------------------------------------------------------------------------------------------
+std::optional<wallet2::token_display_info> wallet2::parse_unverified_token_info(const nlohmann::json& reply)
+{
+  if (!reply.is_object())
+    return std::nullopt;
+  const auto decimals = reply.find("decimal_point");
+  if (decimals == reply.end() || !decimals->is_number_unsigned()
+      || decimals->get<uint64_t>() > std::numeric_limits<uint8_t>::max())
+    return std::nullopt;
+
+  token_display_info info{};
+  info.decimal_point = static_cast<uint8_t>(decimals->get<uint64_t>());
+  if (const auto ticker = reply.find("ticker"); ticker != reply.end() && ticker->is_string())
+    info.ticker = ticker->get<std::string>();
+  info.verified = false;
+  return info;
+}
+//----------------------------------------------------------------------------------------------------
+std::optional<wallet2::token_display_info> wallet2::get_token_display_info(const crypto::token_id& token_id)
+{
+  // The wallet's own chain-validated metadata always wins, and is checked
+  // before the remembered daemon replies: one of those may have been fetched
+  // before the wallet scanned the token's registration, and must not shadow
+  // the verified value. The descriptor is committed into the token_id
+  // (get_or_calculate_token_id hashes the whole descriptor), so a value
+  // recorded from a scanned registration cannot be spoofed.
+  if (const auto validated = get_validated_token_info(token_id))
+    return token_display_info{validated->decimal_point, validated->ticker, true};
+
+  {
+    std::lock_guard lock{m_unverified_token_info_mutex};
+    if (const auto it = m_unverified_token_info.find(token_id); it != m_unverified_token_info.end())
+      return it->second;
+  }
+
+  // The wallet has not seen the registration: fall back to the
+  // unauthenticated get_token_info RPC, for display only.
+  std::optional<token_display_info> info;
+  const std::string token_hex = tools::type_to_hex(token_id);
+  try
+  {
+    info = parse_unverified_token_info(json_rpc("get_token_info", {{"token_id", token_hex}}));
+  }
+  catch (const std::exception&)
+  {
+    return std::nullopt;
+  }
+  // Only a successful lookup is remembered: the token may not be registered
+  // on the daemon yet, so a failure must be retried on the next call.
+  if (!info)
+    return std::nullopt;
+
+  MWARNING("Token " << token_hex << " decimals came from the daemon (unverified): the wallet "
+           "has not scanned this token's registration, so a malicious node could misreport its "
+           "decimal point. Displayed amounts for this token may be wrong; sending, minting and "
+           "burning it are refused until the registration is scanned.");
+
+  std::lock_guard lock{m_unverified_token_info_mutex};
+  m_unverified_token_info[token_id] = *info;
+  return info;
 }
 //----------------------------------------------------------------------------------------------------
 void wallet2::get_pending_amounts_by_asset(const std::vector<pending_tx>& ptx_vector, uint64_t& native,
@@ -8124,12 +8239,12 @@ namespace
       return nullptr;
 
     auto it = std::find_if(buckets.begin(), buckets.end(), [&](const auto& bucket) {
-      return bucket.token_id == token_id && bucket.subaddr_minor == preferred_minor;
+      return bucket.token_id == token_id && bucket.subaddr_minor == preferred_minor && !bucket.outputs.empty();
     });
     if (it == buckets.end())
     {
       it = std::find_if(buckets.begin(), buckets.end(), [&](const auto& bucket) {
-        return bucket.token_id == token_id;
+        return bucket.token_id == token_id && !bucket.outputs.empty();
       });
     }
 
@@ -12939,6 +13054,18 @@ std::vector<wallet2::pending_tx> wallet2::create_token_burn_tx(
                                subaddr_indices, tx_params);
 }
 // ─────────────────────────────────────────────────────────────────────────────
+void wallet2::check_fee_subtractable_destinations(const std::vector<cryptonote::tx_destination_entry>& dsts,
+    const unique_index_container& subtract_fee_from_outputs)
+{
+  for (const uint32_t index : subtract_fee_from_outputs)
+  {
+    THROW_WALLET_EXCEPTION_IF(index >= dsts.size(), error::subtract_fee_from_bad_index, index);
+    // the fee is a BDX amount: taking it out of a token amount would shrink the token
+    // payment by an unrelated number and leave the fee itself unfunded
+    THROW_WALLET_EXCEPTION_IF(dsts[index].token_id != crypto::null_tid, error::subtract_fee_from_token_dest, index);
+  }
+}
+//----------------------------------------------------------------------------------------------------
 std::vector<wallet2::pending_tx> wallet2::create_transactions_2(std::vector<cryptonote::tx_destination_entry> dsts, const size_t fake_outs_count, const uint64_t unlock_time, uint32_t priority, const std::vector<uint8_t>& extra_base, uint32_t subaddr_account, std::set<uint32_t> subaddr_indices, beldex_construct_tx_params &tx_params, const unique_index_container& subtract_fee_from_outputs)
 {
   tx_params.nettype = m_nettype;
@@ -13135,9 +13262,8 @@ std::vector<wallet2::pending_tx> wallet2::create_transactions_2(std::vector<cryp
   // throw if attempting a transaction with no destinations
   THROW_WALLET_EXCEPTION_IF(dsts.empty(), error::zero_destination);
 
-  // throw if subtract_fee_from_outputs has a bad index
-  THROW_WALLET_EXCEPTION_IF(subtract_fee_from_outputs.size() && *subtract_fee_from_outputs.crbegin() >= dsts.size(),
-    error::subtract_fee_from_bad_index, *subtract_fee_from_outputs.crbegin());
+  // throw if subtract_fee_from_outputs has a bad index or names a token destination
+  check_fee_subtractable_destinations(dsts, subtract_fee_from_outputs);
 
   // throw if subtract_fee_from_outputs is enabled and we have too many outputs to fit into one tx
   THROW_WALLET_EXCEPTION_IF(subtract_fee_from_outputs.size() && dsts.size() > cryptonote::TX_BULLETPROOF_MAX_OUTPUTS - 1,
@@ -14012,6 +14138,8 @@ std::vector<wallet2::pending_tx> wallet2::create_transactions_all(uint64_t below
 
   if (requested_token_id)
   {
+    // in a token sweep, `below` must already be given in this token's atomic units
+    // (the CLI scales the typed threshold by the chain-verified decimal point)
     std::map<uint32_t, std::vector<size_t>> token_indices_per_subaddr;
     std::map<uint32_t, std::pair<std::vector<size_t>, std::vector<size_t>>> native_fee_indices_per_subaddr;
     bool fund_found = false;
@@ -14048,8 +14176,15 @@ std::vector<wallet2::pending_tx> wallet2::create_transactions_all(uint64_t below
     {
       if (token_indices_per_subaddr.count(0) == 1 && token_indices_per_subaddr.size() > 1)
         token_indices_per_subaddr.erase(0);
-      auto i = token_indices_per_subaddr.begin();
-      std::advance(i, crypto::rand_idx(token_indices_per_subaddr.size()));
+      // prefer a subaddress that also holds unlocked BDX to pay the fee, so the sweep
+      // does not fail by randomly picking one that cannot pay for itself
+      std::map<uint32_t, std::vector<size_t>> fee_capable;
+      for (const auto& [minor_index, token_indices] : token_indices_per_subaddr)
+        if (native_fee_indices_per_subaddr.count(minor_index) == 1)
+          fee_capable.emplace(minor_index, token_indices);
+      auto& pick_from = fee_capable.empty() ? token_indices_per_subaddr : fee_capable;
+      auto i = pick_from.begin();
+      std::advance(i, crypto::rand_idx(pick_from.size()));
       preselected_token_inputs = i->second;
       auto native_it = native_fee_indices_per_subaddr.find(i->first);
       if (native_it != native_fee_indices_per_subaddr.end())
@@ -14090,13 +14225,15 @@ std::vector<wallet2::pending_tx> wallet2::create_transactions_all(uint64_t below
           (subaddr_indices.empty() || subaddr_indices.count(td.m_subaddr_index.minor) == 1))
       {
         fund_found = true;
-        if (below != 0 && td.amount() >= below)
-          continue;
         if (td.m_tx.version <= txversion::v1)
           continue;
 
         if (td.m_token_id == crypto::null_tid)
         {
+          // `below` is a BDX amount: apply it to native outputs only, token outputs
+          // are in token units and must not be compared against it
+          if (below != 0 && td.amount() >= below)
+            continue;
           if (td.is_rct())
             native_indices_per_subaddr[td.m_subaddr_index.minor].first.push_back(i);
           else
@@ -14114,11 +14251,14 @@ std::vector<wallet2::pending_tx> wallet2::create_transactions_all(uint64_t below
 
     if (subaddr_indices.empty())
     {
+      // Only subaddresses holding native outputs can pay the sweep fee: a subaddress
+      // holding nothing but token outputs (e.g. attacker-sent token dust) must not be
+      // selectable, or the sweep deterministically fails to pay for itself
       std::set<uint32_t> candidate_subaddrs;
       for (const auto& [minor_index, _] : native_indices_per_subaddr)
         candidate_subaddrs.insert(minor_index);
-      for (const auto& [minor_index, _] : token_indices_per_subaddr)
-        candidate_subaddrs.insert(minor_index);
+      THROW_WALLET_EXCEPTION_IF(candidate_subaddrs.empty(), error::wallet_internal_error,
+          "No unlocked BDX outputs available to pay the sweep fee");
 
       if (candidate_subaddrs.count(0) == 1 && candidate_subaddrs.size() > 1)
         candidate_subaddrs.erase(0);
@@ -14153,6 +14293,24 @@ std::vector<wallet2::pending_tx> wallet2::create_transactions_all(uint64_t below
         preselected_token_inputs.insert(preselected_token_inputs.end(), token_indices.begin(), token_indices.end());
         LOG_PRINT_L2("Spending tokens from subaddress index " << minor_index);
       }
+    }
+
+    THROW_WALLET_EXCEPTION_IF(!preselected_token_inputs.empty() && unused_transfers_indices.empty() && unused_dust_indices.empty(),
+        error::wallet_internal_error,
+        "The selected subaddresses hold token outputs but no unlocked BDX to pay the sweep fee");
+
+    // Consensus caps a token-carrying transaction at TX_BULLETPROOF_PLUS_MAX_OUTPUTS outputs,
+    // and every token input of a sweep must fit in a single transaction: fail early with a
+    // clear error instead of building a transaction the network would reject
+    {
+      std::set<crypto::token_id> token_ids;
+      for (size_t idx : preselected_token_inputs)
+        token_ids.insert(m_transfers[idx].m_token_id);
+      const size_t estimated_outputs = token_ids.size() * outputs + outputs + 1 /* native change */;
+      THROW_WALLET_EXCEPTION_IF(!token_ids.empty() && estimated_outputs > cryptonote::TX_BULLETPROOF_PLUS_MAX_OUTPUTS,
+          error::wallet_internal_error,
+          "Too many distinct tokens to sweep in one transaction (" + std::to_string(token_ids.size()) +
+          "): sweep each token separately using a token-prefixed address");
     }
 
     return create_transactions_from(address, is_subaddress, outputs, unused_transfers_indices, unused_dust_indices, fake_outs_count, unlock_time, priority, extra, requested_token_id, tx_type, std::move(preselected_token_inputs));
@@ -14507,6 +14665,7 @@ std::vector<wallet2::pending_tx> wallet2::create_transactions_from(const crypton
     size_t weight;
     uint64_t needed_fee;
     std::vector<std::vector<get_outs_entry>> outs;
+    std::unordered_map<crypto::token_id, uint64_t> token_amounts; // token inputs seeded into this tx, keyed by token id
 
     TX() : weight(0), needed_fee(0) {}
   };
@@ -14516,6 +14675,9 @@ std::vector<wallet2::pending_tx> wallet2::create_transactions_from(const crypton
   std::vector<std::vector<get_outs_entry>> outs;
   const bool token_sweep_mode = !preselected_token_inputs.empty();
   const bool mixed_token_native_sweep = token_sweep_mode && !requested_token_id.has_value();
+  // In a pure token sweep the native inputs are fee candidates only: pick just enough of
+  // them to cover the fee instead of spending (and relinking) the whole BDX balance
+  const bool token_only_sweep = token_sweep_mode && requested_token_id.has_value();
   uint64_t preselected_token_amount = 0;
   std::unordered_map<crypto::token_id, uint64_t> preselected_token_amounts;
 
@@ -14582,7 +14744,10 @@ std::vector<wallet2::pending_tx> wallet2::create_transactions_from(const crypton
   accumulated_change = 0;
   needed_fee = 0;
   if (token_sweep_mode)
+  {
     txes.back().selected_transfers.insert(txes.back().selected_transfers.end(), preselected_token_inputs.begin(), preselected_token_inputs.end());
+    txes.back().token_amounts = preselected_token_amounts;
+  }
 
   // while we have something to send
   hwdev.set_mode(hw::device::mode::TRANSACTION_CREATE_FAKE);
@@ -14644,6 +14809,13 @@ std::vector<wallet2::pending_tx> wallet2::create_transactions_from(const crypton
     const size_t estimated_rct_tx_weight = estimate_tx_weight(tx.selected_transfers.size(), fake_outs_count, tx.dsts.size() + 2, extra.size(), clsag, bulletproof_plus,
         sweep_token_ins, sweep_token_outs);
     bool try_tx = (unused_dust_indices.empty() && unused_transfers_indices.empty()) || ( estimated_rct_tx_weight >= tx_weight_target(upper_transaction_weight_limit));
+    if (token_only_sweep && !try_tx)
+    {
+      // the native inputs only pay the fee: stop adding more once the estimated fee is covered
+      const uint64_t estimated_sweep_fee = estimate_fee(tx.selected_transfers.size(), fake_outs_count, outputs + 1 /* native change */, extra.size(), clsag, bulletproof_plus,
+          base_fee, fee_percent, fixed_fee, fee_quantization_mask, sweep_token_ins, sweep_token_outs);
+      try_tx = accumulated_outputs >= estimated_sweep_fee;
+    }
 
     if (try_tx) {
       cryptonote::transaction test_tx;
@@ -14654,14 +14826,17 @@ std::vector<wallet2::pending_tx> wallet2::create_transactions_from(const crypton
           sweep_token_ins, sweep_token_outs);
 
       tx.dsts.clear();
-      if (token_sweep_mode)
+      // only the tx seeded with the token inputs carries the token destinations; a
+      // follow-up tx of a mixed sweep sweeps the remaining native outputs only
+      const bool tx_has_token_inputs = !tx.token_amounts.empty();
+      if (tx_has_token_inputs)
       {
         if (mixed_token_native_sweep)
         {
           for (size_t i = 0; i < ((outputs > 1) ? outputs - 1 : outputs); ++i)
             tx.dsts.push_back(tx_destination_entry(1, address, is_subaddress));
 
-          for (const auto& [token_id, total_amount] : preselected_token_amounts)
+          for (const auto& [token_id, total_amount] : tx.token_amounts)
           {
             uint64_t amount_remaining = total_amount;
             const uint64_t base_amount = total_amount / outputs;
@@ -14679,9 +14854,12 @@ std::vector<wallet2::pending_tx> wallet2::create_transactions_from(const crypton
         }
         else
         {
-          uint64_t amount_remaining = preselected_token_amount;
-          const uint64_t base_amount = preselected_token_amount / outputs;
-          const uint64_t residue = preselected_token_amount % outputs;
+          uint64_t tx_token_amount = 0;
+          for (const auto& [token_id, amount] : tx.token_amounts)
+            tx_token_amount += amount;
+          uint64_t amount_remaining = tx_token_amount;
+          const uint64_t base_amount = tx_token_amount / outputs;
+          const uint64_t residue = tx_token_amount % outputs;
           for (size_t i = 0; i < outputs; ++i)
           {
             tx.dsts.push_back(tx_destination_entry(0, address, is_subaddress));
@@ -14723,6 +14901,15 @@ std::vector<wallet2::pending_tx> wallet2::create_transactions_from(const crypton
       if ((mixed_token_native_sweep || !token_sweep_mode) && outputs > 1)
       {
         tx.dsts.push_back(tx_destination_entry(1, address, is_subaddress));
+      }
+
+      if (token_only_sweep && needed_fee > available_for_fee &&
+          (!unused_transfers_indices.empty() || !unused_dust_indices.empty()))
+      {
+        // the native inputs picked so far don't cover the fee: pick another instead of failing
+        LOG_PRINT_L2("Native inputs don't cover the sweep fee yet (" << print_money(available_for_fee) <<
+            " of " << print_money(needed_fee) << "), picking another");
+        continue;
       }
 
       THROW_WALLET_EXCEPTION_IF(needed_fee > available_for_fee, error::wallet_internal_error, "Transaction cannot pay for itself");
@@ -14771,6 +14958,12 @@ std::vector<wallet2::pending_tx> wallet2::create_transactions_from(const crypton
       tx.needed_fee = test_ptx.fee;
       accumulated_fee += test_ptx.fee;
       accumulated_change += test_ptx.change_dts.amount;
+      if (token_only_sweep)
+      {
+        // every token input is in this tx and the remaining native outputs were only
+        // fee candidates: leave them unspent
+        break;
+      }
       if (!unused_transfers_indices.empty() || !unused_dust_indices.empty())
       {
         LOG_PRINT_L2("We have more to pay, starting another tx");
@@ -16784,7 +16977,7 @@ uint64_t wallet2::import_key_images(const std::vector<std::pair<crypto::key_imag
   for(size_t i = 0; i < offset; ++i)
   {
     const transfer_details &td = m_transfers[i];
-    if (td.m_frozen)
+    if (td.m_frozen || td.m_token_id != crypto::null_tid)
       continue;
     uint64_t amount = td.amount();
     if (td.m_spent)
@@ -16800,10 +16993,13 @@ uint64_t wallet2::import_key_images(const std::vector<std::pair<crypto::key_imag
     if (td.m_frozen)
       continue;
     uint64_t amount = td.amount();
-    if (td.m_spent)
-      spent += amount;
-    else
-      unspent += amount;
+    if (td.m_token_id == crypto::null_tid)
+    {
+      if (td.m_spent)
+        spent += amount;
+      else
+        unspent += amount;
+    }
     LOG_PRINT_L2("Transfer " << i << ": " << print_money(amount) << " (" << td.m_global_output_index << "): "
         << (td.m_spent ? "spent" : "unspent") << " (key image " << key_images[i] << ")");
 
@@ -17563,9 +17759,76 @@ std::string wallet2::export_outputs_to_str(bool all) const
   return ciphertext;
 }
 //----------------------------------------------------------------------------------------------------
+void wallet2::check_imported_output_asset(const transfer_details& td, size_t index) const
+{
+  const std::string at = " at index " + std::to_string(index);
+  THROW_WALLET_EXCEPTION_IF(td.m_tx.vout.empty(), error::wallet_internal_error, "tx with no outputs" + at);
+  THROW_WALLET_EXCEPTION_IF(td.m_internal_output_index >= td.m_tx.vout.size(), error::wallet_internal_error,
+      "tx output index out of bounds" + at);
+
+  const auto& target = td.m_tx.vout[td.m_internal_output_index].target;
+  if (!std::holds_alternative<cryptonote::tx_out_zyphora>(target))
+  {
+    THROW_WALLET_EXCEPTION_IF(td.m_token_id != crypto::null_tid, error::wallet_internal_error,
+        "Imported output is labelled as a token but is not a token output" + at);
+    return;
+  }
+
+  // The token id, its blinding mask, the amount and the amount mask all derive
+  // from the shared secret between the tx public key and our view key, so they
+  // are recomputed here and never taken from the exporting wallet: it may be
+  // compromised, and what it reports is what the signer is later shown.
+  const auto& zout = var::get<cryptonote::tx_out_zyphora>(target);
+  hw::device& hwdev = m_account.get_device();
+  const cryptonote::account_keys& keys = m_account.get_keys();
+
+  crypto::public_key tx_pub_key;
+  if (!try_get_tx_pub_key_using_td(td, tx_pub_key))
+    tx_pub_key = get_tx_pub_key_from_received_outs(td);
+
+  crypto::key_derivation derivation;
+  THROW_WALLET_EXCEPTION_IF(!hwdev.generate_key_derivation(tx_pub_key, keys.m_view_secret_key, derivation),
+      error::wallet_internal_error, "Failed to generate key derivation for imported token output" + at);
+  std::vector<crypto::key_derivation> additional_derivations;
+  for (const auto& additional : get_additional_tx_pub_keys_from_extra(td.m_tx))
+  {
+    crypto::key_derivation d;
+    if (hwdev.generate_key_derivation(additional, keys.m_view_secret_key, d))
+      additional_derivations.push_back(d);
+  }
+  if (additional_derivations.size() != td.m_tx.vout.size())
+    additional_derivations.clear(); // not one per output: unusable
+
+  const auto received = is_out_to_acc_precomp(m_subaddresses, zout.stealth_address, derivation, additional_derivations,
+      td.m_internal_output_index, hwdev);
+  THROW_WALLET_EXCEPTION_IF(!received, error::wallet_internal_error,
+      "Imported token output does not belong to this wallet" + at);
+
+  uint64_t amount = 0;
+  crypto::token_id token_id{};
+  rct::key amount_mask{}, token_mask{};
+  THROW_WALLET_EXCEPTION_IF(!cryptonote::decode_zyphora_output(keys, zout, received->derivation, td.m_internal_output_index,
+          amount, token_id, amount_mask, token_mask),
+      error::wallet_internal_error, "Imported token output does not decode with this wallet's keys" + at);
+
+  THROW_WALLET_EXCEPTION_IF(token_id == crypto::null_tid || td.m_token_id != token_id, error::wallet_internal_error,
+      "Imported token output has a wrong token id" + at);
+  THROW_WALLET_EXCEPTION_IF(td.m_token_mask != token_mask, error::wallet_internal_error,
+      "Imported token output has a wrong token mask" + at);
+  THROW_WALLET_EXCEPTION_IF(td.m_amount != amount, error::wallet_internal_error,
+      "Imported token output has a wrong amount" + at);
+  THROW_WALLET_EXCEPTION_IF(td.m_mask != amount_mask, error::wallet_internal_error,
+      "Imported token output has a wrong amount mask" + at);
+}
+//----------------------------------------------------------------------------------------------------
 size_t wallet2::import_outputs(const std::pair<size_t, std::vector<tools::wallet2::transfer_details>> &outputs)
 {
   PERF_TIMER(import_outputs);
+
+  // Check every record before any of them is stored, so a file with one bad
+  // record changes nothing.
+  for (size_t i = 0; i < outputs.second.size(); ++i)
+    check_imported_output_asset(outputs.second[i], i + outputs.first);
 
   THROW_WALLET_EXCEPTION_IF(outputs.first > m_transfers.size(), error::wallet_internal_error,
       "Imported outputs omit more outputs that we know of");

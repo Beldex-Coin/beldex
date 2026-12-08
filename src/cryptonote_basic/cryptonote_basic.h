@@ -302,6 +302,15 @@ namespace cryptonote
     std::atomic<unsigned int> unprunable_size;
     std::atomic<unsigned int> prefix_size;
 
+    // Number of native (BDX) outputs. The rct signature base (ecdhInfo, outPk) and
+    // the native range proofs hold one entry per native output only: privacy-token
+    // outputs carry their own commitments and proofs. Every place that serializes
+    // or hashes the signature base must size it by this count.
+    size_t native_output_count() const {
+      return std::count_if(vout.begin(), vout.end(),
+        [](const tx_out& o){ return !std::holds_alternative<tx_out_zyphora>(o.target); });
+    }
+
     // Returns true if any output is a tx_out_zyphora (privacy token).
     bool has_zyphora_outputs() const {
       return std::any_of(vout.begin(), vout.end(),
@@ -389,10 +398,7 @@ namespace cryptonote
           // commitments/range proofs in token_proofs, not in the native rct
           // ecdhInfo/outPk/bulletproof arrays -- those are sized to the
           // non-zyphora output count (mirrors expand_transaction_1).
-          size_t native_outputs = 0;
-          for (const auto& o : vout)
-            if (!std::holds_alternative<tx_out_zyphora>(o.target))
-              ++native_outputs;
+          const size_t native_outputs = native_output_count();
           {
             ar.tag("rct_signatures");
             auto obj = ar.begin_object();
@@ -474,10 +480,7 @@ namespace cryptonote
         {
           // HF22: native rct arrays are sized to non-zyphora outputs only
           // (see note in the main serializer above).
-          size_t native_outputs = 0;
-          for (const auto& o : vout)
-            if (!std::holds_alternative<tx_out_zyphora>(o.target))
-              ++native_outputs;
+          const size_t native_outputs = native_output_count();
           ar.tag("rct_signatures");
           auto obj = ar.begin_object();
           rct_signatures.serialize_rctsig_base(ar, vin.size(), native_outputs);

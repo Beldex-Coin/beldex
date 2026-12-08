@@ -86,6 +86,7 @@ namespace tools
     //         tx_too_big
     //         zero_destination
     //         subtract_fee_from_bad_index
+    //         subtract_fee_from_token_dest
     //       wallet_rpc_error *
     //         daemon_busy
     //         no_connection_to_daemon
@@ -783,6 +784,15 @@ namespace tools
       explicit subtract_fee_from_bad_index(std::string&& loc, long bad_index)
         : transfer_error(std::move(loc),
           "subtractfeefrom: bad index: " + std::to_string(bad_index) + " (indexes are 0-based)")
+      {
+      }
+    };
+    //----------------------------------------------------------------------------------------------------
+    struct subtract_fee_from_token_dest : public transfer_error
+    {
+      explicit subtract_fee_from_token_dest(std::string&& loc, long index)
+        : transfer_error(std::move(loc),
+          "subtractfeefrom: destination " + std::to_string(index) + " receives a token; the fee is paid in BDX and can only be subtracted from a BDX destination")
       {
       }
     };
