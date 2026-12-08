@@ -93,37 +93,35 @@ try
     return false;
   }
 
-  // For deploy/mint, tie the TDO commitment to the actual minted outputs: the
-  // sum of the zyphora output commitments must equal the TDO
-  // amount_commitment. Combined with the composition_proof above (which fixes
-  // C = declared_amount·token_id + sum_masks·G + secret_x·X), this forces
-  // sum(output amounts) == declared_amount, so an issuer cannot declare a
-  // small supply while minting outputs worth more.
+  // For deploy/mint, the TDO commitment is consumed by the zy_balance_proof
+  // (verTokenProofs step 4), where it joins the INPUT side of the conservation
+  // statement -- emission accounting. Combined with the
+  // composition_proof above (which fixes C = declared_amount·token_id +
+  // sum_masks·G + secret_x·X), that forces
+  //   sum(token output amounts) == sum(token input amounts) + declared_amount,
+  // so an issuer can neither declare a small supply while minting outputs
+  // worth more, nor raise the supply counters without actually creating that
+  // many new tokens (e.g. by re-spending existing token outputs through a
+  // mint tx).
   //
   // Burns intentionally destroy the declared amount rather than materializing
-  // it as outputs, so their TDO commitment is consumed by the zy_balance_proof
-  // instead of being matched against sum(outputs).
+  // it as outputs, so their TDO commitment joins the OUTPUT side of the same
+  // balance statement instead.
   if (op.operation_type == token_descriptor_operation_type::burn_token && tx.type == txtype::burn_token)
     return true;
 
-  rct::key sum_out = rct::identity();
   bool saw_zy_out = false;
   for (const auto& o : tx.vout)
   {
-    if (const auto* z = std::get_if<tx_out_zyphora>(&o.target))
+    if (std::holds_alternative<tx_out_zyphora>(o.target))
     {
-      rct::addKeys(sum_out, sum_out, rct::pk2rct(z->amount_commitment));
       saw_zy_out = true;
+      break;
     }
   }
   if (!saw_zy_out)
   {
     reason = "token operation has no zyphora outputs to back the declared amount";
-    return false;
-  }
-  if (!rct::equalKeys(sum_out, C))
-  {
-    reason = "zyphora output commitments do not sum to the declared amount commitment";
     return false;
   }
 

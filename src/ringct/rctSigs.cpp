@@ -2012,10 +2012,14 @@ namespace rct {
                 return false;
             }
 
-            // The balance proof is only checked when there are zyphora inputs
-            // (step 4); without them it would be an unverified, removable
-            // entry, so it must not be present at all.
-            if (n_balance != 0 && zy_input_count == 0)
+            // The balance proof is checked (step 4) whenever the tx has zyphora
+            // inputs, and on emission txs (register/mint), whose TDO amount
+            // commitment enters the balance equation on the input side
+            // (emission accounting). On any other tx it would be an
+            // unverified, removable entry, so it must not be present at all.
+            const bool emission_tx = tx.type == cryptonote::txtype::register_privacy_token
+                                  || tx.type == cryptonote::txtype::mint_token;
+            if (n_balance != 0 && zy_input_count == 0 && !emission_tx)
             {
                 reason = "zy_balance_proof present without zyphora inputs";
                 return false;
@@ -2307,11 +2311,14 @@ namespace rct {
                 bal = bp;
             }
         }
-        if (zy_input_count > 0)
+        const bool balance_emission_tx = tx.type == cryptonote::txtype::register_privacy_token
+                                      || tx.type == cryptonote::txtype::mint_token;
+        if (zy_input_count > 0 || balance_emission_tx)
         {
             if (bal == nullptr)
             {
-                reason = "missing zy_balance_proof for PT spend";
+                reason = balance_emission_tx ? "missing zy_balance_proof for token emission"
+                                             : "missing zy_balance_proof for PT spend";
                 return false;
             }
 
@@ -2346,6 +2353,29 @@ namespace rct {
                     return false;
                 }
                 rct::subKeys(expected_P, expected_P, rct::pk2rct(tdo.amount_commitment));
+            }
+            else if (balance_emission_tx)
+            {
+                // Emission accounting: the
+                // declared emission joins the INPUT side of the conservation
+                // statement, so together with the TDO composition proof (which
+                // fixes C = declared*token_id + g*G + x*X) this forces
+                //   sum(token outputs) == sum(token inputs) + declared,
+                // i.e. the supply counters rise by exactly the tokens that
+                // actually enter circulation, even when a mint/register tx also
+                // spends token inputs.
+                cryptonote::tx_extra_token_descriptor_operation tdo{};
+                if (!cryptonote::get_token_descriptor_operation_from_tx_extra(tx.extra, tdo))
+                {
+                    reason = "mint tx is missing its token_descriptor_operation in tx.extra";
+                    return false;
+                }
+                if (!tdo.field_is_set(cryptonote::token_field_amount_commitment))
+                {
+                    reason = "mint tx token_descriptor_operation is missing amount_commitment";
+                    return false;
+                }
+                rct::addKeys(expected_P, expected_P, rct::pk2rct(tdo.amount_commitment));
             }
             if (bal->P != expected_P)
             {
