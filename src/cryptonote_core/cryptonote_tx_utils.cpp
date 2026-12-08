@@ -1734,7 +1734,14 @@ namespace cryptonote
             for (const auto& p : zy_pending)
               if (p) { has_zy_inputs = true; break; }
 
-            if (has_zy_inputs)
+            // Emission txs (register/mint) always carry a balance proof: their
+            // TDO amount commitment joins the input side of the conservation
+            // statement, so the declared emission equals exactly
+            // the token value entering the outputs beyond any spent inputs.
+            const bool is_emission = tx_params.tx_type == txtype::register_privacy_token
+                                  || tx_params.tx_type == txtype::mint_token;
+
+            if (has_zy_inputs || is_emission)
             {
               rct::key sum_in_C = rct::identity();
               rct::scrubbed_key secret_x_in = rct::zero();
@@ -1779,6 +1786,18 @@ namespace cryptonote
                 // secret of the representation proof below.
                 rct::subKeys(P, P, aop_commitment);
                 sc_sub(mask_delta.bytes, mask_delta.bytes, aop_mask.bytes);
+              }
+              else if (is_emission)
+              {
+                // Add the declared emission commitment (aop_commitment =
+                // declared_amount*token_id + aop_mask*G + aop_secret_x*X, built
+                // from the minted outputs above) to the input side; its G and X
+                // openings join the proof secrets. With C == sum of the minted
+                // output commitments and no token inputs this yields P == 0 with
+                // zero secrets, which is a valid (if trivial) statement.
+                rct::addKeys(P, P, aop_commitment);
+                sc_add(mask_delta.bytes, mask_delta.bytes, aop_mask.bytes);
+                sc_add(secret_x.bytes, secret_x.bytes, aop_secret_x.bytes);
               }
 
               rct::zy_balance_proof bal{};
@@ -1870,9 +1889,9 @@ namespace cryptonote
           // ── HF22: token ownership proof (register + mint + update) ──────────
           // Schnorr signature with the owner spend key over the tx prefix hash,
           // verified on-chain against descriptor.owner. For mint/update it
-          // proves the owner authorized the emission/change (mint has no token
-          // in==out balance equation: the minted amount is constrained by the
-          // amount-commitment proof above + the supply cap, and the native BDX
+          // proves the owner authorized the emission/change (the minted amount
+          // is constrained by the amount-commitment proof above, the
+          // zy_balance_proof it feeds into, and the supply cap; the native BDX
           // fee side is balanced by genRctSimple below). For register it binds
           // the initial-supply outputs (covered by the prefix hash) to the
           // DECLARED owner, so a mempool watcher cannot replay the registration

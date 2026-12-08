@@ -3443,10 +3443,13 @@ bool Blockchain::check_tx_outputs(const transaction& tx, tx_verification_context
   {
     if (tx.type == txtype::mint_token)
     {
-      // Emission mints the token from nothing (no token inputs), so there is no
-      // token in==out balance proof.  It instead requires:
+      // Emission accounting: the declared amount's TDO commitment
+      // joins the input side of the zy_balance_proof (verified in
+      // verTokenProofs), so sum(token outputs) == sum(token inputs) + declared
+      // even when the mint also spends token inputs.  A mint additionally
+      // requires:
       //   - an amount-commitment proof (token_operation_proof) binding the
-      //     declared amount to the minted output commitments, and
+      //     declared amount to the TDO commitment, and
       //   - an ownership signature from the token owner.
       // The cryptographic verification of both happens in
       // validate_tx_token_operations_against_db(); here we only do a cheap
