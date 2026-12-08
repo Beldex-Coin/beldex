@@ -1189,11 +1189,6 @@ std::vector<tokenInfo>* WalletImpl::TokensByOwner(const std::string& owner) cons
     {
         auto w = wallet();
 
-        nlohmann::json list_req = nlohmann::json::object();
-        list_req["offset"] = 0;
-        list_req["count"] = 1000000;
-        const auto list_res = w->json_rpc("get_token_list", list_req);
-
         std::string requested_owner = tools::type_to_hex(
                 w->get_account().get_keys().m_account_address.m_spend_public_key);
         if (!owner.empty())
@@ -1212,20 +1207,10 @@ std::vector<tokenInfo>* WalletImpl::TokensByOwner(const std::string& owner) cons
             }
         }
 
-        if (!list_res.contains("token_ids") || !list_res["token_ids"].is_array())
+        // The daemon filters by owner and returns each token's state; the
+        // wallet pages through the list until its total_count is reached.
+        for (const auto& info_res : w->get_tokens_by_owner(requested_owner))
         {
-            setStatusError(tr("Invalid daemon response when requesting token list"));
-            return tokens;
-        }
-
-        for (const auto& token_id_val : list_res["token_ids"])
-        {
-            const std::string token_id_hex = token_id_val.get<std::string>();
-            const nlohmann::json info_res = w->json_rpc("get_token_info", {{"token_id", token_id_hex}});
-
-            if (!info_res.contains("owner") || info_res["owner"].get<std::string>() != requested_owner)
-                continue;
-
             auto& info = tokens->emplace_back();
             info.token_id = info_res.value("token_id", "");
             info.ticker = info_res.value("ticker", "");

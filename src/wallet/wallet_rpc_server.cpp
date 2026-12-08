@@ -4191,60 +4191,36 @@ namespace {
       return it->get<uint64_t>();
     };
 
-    // The daemon filters by owner and returns each token's state, one page at
-    // a time, so the cost follows the number of owned tokens rather than the
-    // number of tokens on the chain.
-    constexpr uint64_t PAGE_SIZE = 500;
-    uint64_t offset = 0;
-    while (true)
+    // The daemon filters by owner and returns each token's state; the wallet
+    // pages through the list until the daemon's total_count is reached, so
+    // the cost follows the number of owned tokens rather than the number of
+    // tokens on the chain.
+    std::vector<nlohmann::json> owned;
+    try {
+      owned = m_wallet->get_tokens_by_owner(requested_owner);
+    } catch (const std::exception& e) {
+      throw wallet_rpc_error{error_code::UNKNOWN_ERROR, "Failed to fetch token list from daemon: " + std::string(e.what())};
+    }
+
+    for (const auto& entry : owned)
     {
-      nlohmann::json list_res;
-      try {
-        list_res = m_wallet->json_rpc("get_token_list", {
-            {"owner", requested_owner},
-            {"include_info", true},
-            {"offset", offset},
-            {"count", PAGE_SIZE}});
-      } catch (const std::exception& e) {
-        throw wallet_rpc_error{error_code::UNKNOWN_ERROR, "Failed to fetch token list from daemon: " + std::string(e.what())};
-      }
+      const uint64_t max_supply = get_uint(entry, "total_max_supply");
+      if (max_supply == 0)
+        continue;
 
-      const auto tokens_it = list_res.is_object() ? list_res.find("tokens") : list_res.end();
-      if (tokens_it == list_res.end() || !tokens_it->is_array())
-        throw wallet_rpc_error{error_code::UNKNOWN_ERROR,
-            "The daemon did not return token details from get_token_list; it is too old to list tokens by owner, please update it"};
+      const uint64_t decimal_point = get_uint(entry, "decimal_point");
+      if (decimal_point > std::numeric_limits<uint8_t>::max())
+        throw wallet_rpc_error{error_code::UNKNOWN_ERROR, "Invalid daemon response to get_token_list: decimal_point out of range"};
 
-      for (const auto& entry : *tokens_it)
-      {
-        if (!entry.is_object())
-          throw wallet_rpc_error{error_code::UNKNOWN_ERROR, "Invalid daemon response to get_token_list: token entry is not an object"};
-
-        // Don't rely on the daemon having applied the filter.
-        if (get_string(entry, "owner") != requested_owner)
-          continue;
-
-        const uint64_t max_supply = get_uint(entry, "total_max_supply");
-        if (max_supply == 0)
-          continue;
-
-        const uint64_t decimal_point = get_uint(entry, "decimal_point");
-        if (decimal_point > std::numeric_limits<uint8_t>::max())
-          throw wallet_rpc_error{error_code::UNKNOWN_ERROR, "Invalid daemon response to get_token_list: decimal_point out of range"};
-
-        res.tokens.push_back({
-          get_string(entry, "token_id"),
-          get_string(entry, "full_name"),
-          get_string(entry, "ticker"),
-          max_supply,
-          get_uint(entry, "current_supply"),
-          static_cast<uint8_t>(decimal_point),
-          get_string(entry, "meta_info")
-        });
-      }
-
-      offset += tokens_it->size();
-      if (tokens_it->empty() || offset >= get_uint(list_res, "total_count"))
-        break;
+      res.tokens.push_back({
+        get_string(entry, "token_id"),
+        get_string(entry, "full_name"),
+        get_string(entry, "ticker"),
+        max_supply,
+        get_uint(entry, "current_supply"),
+        static_cast<uint8_t>(decimal_point),
+        get_string(entry, "meta_info")
+      });
     }
 
     return res;

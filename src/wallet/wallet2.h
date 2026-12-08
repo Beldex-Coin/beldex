@@ -1698,6 +1698,21 @@ private:
       return m_http_client.json_rpc(command, params);
     }
 
+    /// Page size used when listing an owner's tokens.
+    static constexpr uint64_t TOKEN_LIST_PAGE_SIZE = 500;
+
+    /// Collects every token owned by `owner_hex` (hex spend public key) by
+    /// paging through the daemon's get_token_list until its `total_count` is
+    /// reached. `fetch_page` performs one get_token_list call with the given
+    /// params. Each returned entry is one object of the daemon's `tokens`
+    /// array. The daemon's reply is untrusted: a malformed reply or a page
+    /// larger than requested throws std::runtime_error.
+    static std::vector<nlohmann::json> collect_owned_tokens(const std::string& owner_hex,
+        const std::function<nlohmann::json(const nlohmann::json& params)>& fetch_page);
+
+    /// collect_owned_tokens against the connected daemon.
+    std::vector<nlohmann::json> get_tokens_by_owner(const std::string& owner_hex);
+
     bool set_ring_database(fs::path filename);
     const fs::path& get_ring_database() const { return m_ring_database; }
     bool get_ring(const crypto::key_image &key_image, std::vector<uint64_t> &outs);

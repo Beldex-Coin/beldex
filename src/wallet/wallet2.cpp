@@ -1578,6 +1578,60 @@ std::optional<cryptonote::subaddress_index> wallet2::get_subaddress_index(const 
   return index->second;
 }
 //----------------------------------------------------------------------------------------------------
+std::vector<nlohmann::json> wallet2::collect_owned_tokens(const std::string& owner_hex,
+    const std::function<nlohmann::json(const nlohmann::json& params)>& fetch_page)
+{
+  const auto bad_reply = [](const std::string& what) {
+    return std::runtime_error{"Invalid daemon response to get_token_list: " + what};
+  };
+
+  std::vector<nlohmann::json> owned;
+  uint64_t offset = 0;
+  while (true)
+  {
+    const nlohmann::json page = fetch_page({
+        {"owner", owner_hex},
+        {"include_info", true},
+        {"offset", offset},
+        {"count", TOKEN_LIST_PAGE_SIZE}});
+
+    const auto tokens_it = page.is_object() ? page.find("tokens") : page.end();
+    if (tokens_it == page.end() || !tokens_it->is_array())
+      throw std::runtime_error{"The daemon did not return token details from get_token_list; it is too old to list tokens by owner, please update it"};
+    if (tokens_it->size() > TOKEN_LIST_PAGE_SIZE)
+      throw bad_reply("page larger than requested");
+
+    const auto total_it = page.find("total_count");
+    if (total_it == page.end() || !total_it->is_number_unsigned())
+      throw bad_reply("bad or missing field 'total_count'");
+    const uint64_t total_count = total_it->get<uint64_t>();
+
+    for (const auto& entry : *tokens_it)
+    {
+      if (!entry.is_object())
+        throw bad_reply("token entry is not an object");
+      const auto owner_it = entry.find("owner");
+      if (owner_it == entry.end() || !owner_it->is_string())
+        throw bad_reply("bad or missing field 'owner'");
+      // Don't rely on the daemon having applied the filter.
+      if (owner_it->get<std::string>() == owner_hex)
+        owned.push_back(entry);
+    }
+
+    offset += tokens_it->size();
+    if (tokens_it->empty() || offset >= total_count)
+      break;
+  }
+  return owned;
+}
+//----------------------------------------------------------------------------------------------------
+std::vector<nlohmann::json> wallet2::get_tokens_by_owner(const std::string& owner_hex)
+{
+  return collect_owned_tokens(owner_hex, [this](const nlohmann::json& params) {
+    return json_rpc("get_token_list", params);
+  });
+}
+//----------------------------------------------------------------------------------------------------
 std::optional<wallet2::token_cache_entry> wallet2::get_validated_token_info(const crypto::token_id& token_id) const
 {
   auto it = m_token_descriptors.find(token_id);

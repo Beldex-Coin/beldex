@@ -8093,17 +8093,6 @@ bool simple_wallet::tokens_by_owner(const std::vector<std::string>& args_)
     return true;
   }
 
-  nlohmann::json list_res;
-  try {
-    nlohmann::json list_req = nlohmann::json::object();
-    list_req["offset"] = 0;
-    list_req["count"] = 1000000;
-    list_res = m_wallet->json_rpc("get_token_list", list_req);
-  } catch (const std::exception& e) {
-    fail_msg_writer() << "Failed to fetch token list from daemon: " << e.what();
-    return true;
-  }
-
   std::string requested_owner = tools::type_to_hex(m_wallet->get_account().get_keys().m_account_address.m_spend_public_key);
   if (!args_.empty())
   {
@@ -8121,31 +8110,25 @@ bool simple_wallet::tokens_by_owner(const std::vector<std::string>& args_)
     }
   }
 
-  if (list_res.contains("token_ids")) {
-    for (const auto& token_id_val : list_res["token_ids"]) {
-      std::string token_id_hex = token_id_val.get<std::string>();
-      
-      nlohmann::json info_res;
-      if (!get_token_info(token_id_hex, info_res)) {
-        fail_msg_writer() << tr("Failed to fetch token info from daemon for token: ") << token_id_hex;
-        continue;
-      }
-
-      if (info_res.contains("owner") && info_res["owner"].get<std::string>() == requested_owner) {
-        nlohmann::json out = {
-          {"Token ID", info_res.value("token_id", "")},
-          {"ticker", info_res.value("ticker", "")},
-          {"full_name", info_res.value("full_name", "")},
-          {"total_max_supply", info_res.value("total_max_supply", (uint64_t)0)},
-          {"current_supply", info_res.value("current_supply", (uint64_t)0)},
-          {"total_minted", info_res.value("total_minted", (uint64_t)0)},
-          {"remaining_mintable", info_res.value("remaining_mintable", (uint64_t)0)},
-          {"decimal_point", info_res.value("decimal_point", 0)},
-          {"meta_info", info_res.value("meta_info", "")}
-        };
-        success_msg_writer() << out.dump(2);
-      }
+  // The daemon filters by owner and returns each token's state; the wallet
+  // pages through the list until the daemon's total_count is reached.
+  try {
+    for (const auto& info : m_wallet->get_tokens_by_owner(requested_owner)) {
+      nlohmann::json out = {
+        {"Token ID", info.value("token_id", "")},
+        {"ticker", info.value("ticker", "")},
+        {"full_name", info.value("full_name", "")},
+        {"total_max_supply", info.value("total_max_supply", (uint64_t)0)},
+        {"current_supply", info.value("current_supply", (uint64_t)0)},
+        {"total_minted", info.value("total_minted", (uint64_t)0)},
+        {"remaining_mintable", info.value("remaining_mintable", (uint64_t)0)},
+        {"decimal_point", info.value("decimal_point", 0)},
+        {"meta_info", info.value("meta_info", "")}
+      };
+      success_msg_writer() << out.dump(2);
     }
+  } catch (const std::exception& e) {
+    fail_msg_writer() << tr("Failed to fetch token list from daemon: ") << e.what();
   }
 
   return true;

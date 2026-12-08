@@ -87,6 +87,7 @@ add_executable(unit_tests
   token_output_index.cpp
   token_pool.cpp
   token_cold_import.cpp
+  token_list_paging.cpp
   token_pruned_hash.cpp
   token_cold_sign.cpp
   token_proof_binding.cpp
