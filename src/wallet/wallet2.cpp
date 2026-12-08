@@ -1640,6 +1640,67 @@ std::optional<wallet2::token_cache_entry> wallet2::get_validated_token_info(cons
   return it->second;
 }
 //----------------------------------------------------------------------------------------------------
+std::optional<wallet2::token_display_info> wallet2::parse_unverified_token_info(const nlohmann::json& reply)
+{
+  if (!reply.is_object())
+    return std::nullopt;
+  const auto decimals = reply.find("decimal_point");
+  if (decimals == reply.end() || !decimals->is_number_unsigned()
+      || decimals->get<uint64_t>() > std::numeric_limits<uint8_t>::max())
+    return std::nullopt;
+
+  token_display_info info{};
+  info.decimal_point = static_cast<uint8_t>(decimals->get<uint64_t>());
+  if (const auto ticker = reply.find("ticker"); ticker != reply.end() && ticker->is_string())
+    info.ticker = ticker->get<std::string>();
+  info.verified = false;
+  return info;
+}
+//----------------------------------------------------------------------------------------------------
+std::optional<wallet2::token_display_info> wallet2::get_token_display_info(const crypto::token_id& token_id)
+{
+  // The wallet's own chain-validated metadata always wins, and is checked
+  // before the remembered daemon replies: one of those may have been fetched
+  // before the wallet scanned the token's registration, and must not shadow
+  // the verified value. The descriptor is committed into the token_id
+  // (get_or_calculate_token_id hashes the whole descriptor), so a value
+  // recorded from a scanned registration cannot be spoofed.
+  if (const auto validated = get_validated_token_info(token_id))
+    return token_display_info{validated->decimal_point, validated->ticker, true};
+
+  {
+    std::lock_guard lock{m_unverified_token_info_mutex};
+    if (const auto it = m_unverified_token_info.find(token_id); it != m_unverified_token_info.end())
+      return it->second;
+  }
+
+  // The wallet has not seen the registration: fall back to the
+  // unauthenticated get_token_info RPC, for display only.
+  std::optional<token_display_info> info;
+  const std::string token_hex = tools::type_to_hex(token_id);
+  try
+  {
+    info = parse_unverified_token_info(json_rpc("get_token_info", {{"token_id", token_hex}}));
+  }
+  catch (const std::exception&)
+  {
+    return std::nullopt;
+  }
+  // Only a successful lookup is remembered: the token may not be registered
+  // on the daemon yet, so a failure must be retried on the next call.
+  if (!info)
+    return std::nullopt;
+
+  MWARNING("Token " << token_hex << " decimals came from the daemon (unverified): the wallet "
+           "has not scanned this token's registration, so a malicious node could misreport its "
+           "decimal point. Displayed amounts for this token may be wrong; sending, minting and "
+           "burning it are refused until the registration is scanned.");
+
+  std::lock_guard lock{m_unverified_token_info_mutex};
+  m_unverified_token_info[token_id] = *info;
+  return info;
+}
+//----------------------------------------------------------------------------------------------------
 void wallet2::get_pending_amounts_by_asset(const std::vector<pending_tx>& ptx_vector, uint64_t& native,
     std::map<crypto::token_id, uint64_t>& tokens)
 {

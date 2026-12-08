@@ -1151,28 +1151,13 @@ std::vector<TokenBalanceInfo> WalletImpl::tokenBalances(uint32_t accountIndex) c
         // The registration this wallet scanned is checked against the token
         // id, so it always wins. The daemon's reply is not checked and is used
         // only when the wallet has not seen the registration; the entry then
-        // stays marked unverified.
-        if (const auto validated = w->get_validated_token_info(token_id))
+        // stays marked unverified. Best-effort: balances are kept even if no
+        // ticker/decimal-point information is available right now.
+        if (const auto info = w->get_token_display_info(token_id))
         {
-            entry.ticker = validated->ticker;
-            entry.decimalPoint = validated->decimal_point;
-            entry.verified = true;
-        }
-        else
-        {
-            try
-            {
-                nlohmann::json info_req = nlohmann::json::object();
-                info_req["token_id"] = entry.tokenId;
-                const nlohmann::json info_res = w->json_rpc("get_token_info", info_req);
-                entry.ticker = info_res.value("ticker", "");
-                entry.decimalPoint = static_cast<uint8_t>(info_res.value("decimal_point", 0));
-            }
-            catch (const std::exception&)
-            {
-                // Best-effort metadata lookup: keep balances even if the daemon
-                // cannot supply ticker/decimal-point information right now.
-            }
+            entry.ticker = info->ticker;
+            entry.decimalPoint = info->decimal_point;
+            entry.verified = info->verified;
         }
 
         result.push_back(std::move(entry));

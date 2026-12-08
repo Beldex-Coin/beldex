@@ -106,6 +106,7 @@ namespace tools::wallet_rpc {
     {
       std::string token_id;           // Hex-encoded token pubkey
       std::string ticker;             // Token ticker symbol (e.g. "TKN")
+      bool        ticker_verified;    // True if the ticker comes from a registration this wallet scanned; false if the daemon reported it (unverified) or it is unknown
       uint64_t    balance;            // Total balance (atomic units of the token)
       uint64_t    unlocked_balance;   // Spendable balance
 

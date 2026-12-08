@@ -184,78 +184,15 @@ namespace
     return true;
   }
 
-  struct token_display_info
-  {
-    uint8_t decimal_point = 0;
-    std::string ticker;
-  };
-
-  std::mutex token_display_cache_mutex;
-  std::unordered_map<crypto::token_id, std::optional<token_display_info>> token_display_cache;
+  using token_display_info = tools::wallet2::token_display_info;
 
   // Display-only token metadata. Amounts the user types are never scaled with
-  // this: they go through wallet2::parse_verified_token_amount.
+  // this: they go through wallet2::parse_verified_token_amount. The lookup
+  // (scanned registration first, then the unverified daemon reply) is shared
+  // with the wallet API and the wallet RPC.
   std::optional<token_display_info> get_token_display_info(tools::wallet2& wallet, const crypto::token_id& token_id)
   {
-    // The wallet's own chain-validated metadata always wins, and is checked
-    // before the cache: the cache may still hold an unverified daemon value
-    // fetched before the wallet scanned the token's registration, and must
-    // not shadow the verified one. The decimal point is committed into the
-    // token_id (get_or_calculate_token_id hashes the whole descriptor), so a
-    // value recorded from a scanned registration cannot be spoofed.
-    if (const auto validated = wallet.get_validated_token_info(token_id))
-    {
-      token_display_info info{};
-      info.decimal_point = validated->decimal_point;
-      info.ticker        = validated->ticker;
-      return info;
-    }
-
-    {
-      std::lock_guard lock{token_display_cache_mutex};
-      auto it = token_display_cache.find(token_id);
-      if (it != token_display_cache.end())
-        return it->second;
-    }
-
-    std::optional<token_display_info> result;
-
-    // The wallet has not seen the registration: fall back to the
-    // unauthenticated get_token_info RPC, for display only.
-    {
-      try
-      {
-        const std::string token_hex = tools::type_to_hex(token_id);
-        const auto res = wallet.json_rpc("get_token_info", {{"token_id", token_hex}});
-
-        if (!res.contains("decimal_point") || !res["decimal_point"].is_number_unsigned())
-          return std::nullopt;
-
-        token_display_info info{};
-        info.decimal_point = static_cast<uint8_t>(res["decimal_point"].get<unsigned>());
-        if (res.contains("ticker") && res["ticker"].is_string())
-          info.ticker = res["ticker"].get<std::string>();
-        result = std::move(info);
-
-        MWARNING("Token " << token_hex << " decimals came from the daemon (unverified): the wallet "
-                 "has not scanned this token's registration, so a malicious node could misreport its "
-                 "decimal point. Displayed amounts for this token may be wrong; sending, minting and "
-                 "burning it are refused until the registration is scanned.");
-      }
-      catch (const std::exception&)
-      {
-        return std::nullopt;
-      }
-    }
-
-    // Only cache successful lookups: the token may not be registered on the
-    // daemon yet right after deployment, so a negative result must be retried
-    // on the next call rather than sticking for the rest of the session.
-    {
-      std::lock_guard lock{token_display_cache_mutex};
-      token_display_cache[token_id] = result;
-    }
-    return result;
+    return wallet.get_token_display_info(token_id);
   }
 
   struct received_token_info

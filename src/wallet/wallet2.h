@@ -891,6 +891,28 @@ private:
     // over the daemon's get_token_info reply, which is unauthenticated.
     std::optional<token_cache_entry> get_validated_token_info(const crypto::token_id& token_id) const;
 
+    // Display-only token metadata, shared by the CLI, the wallet API and the
+    // wallet RPC. Never scale an amount the user enters with this: use
+    // parse_verified_token_amount for that.
+    struct token_display_info
+    {
+      uint8_t decimal_point = 0;
+      std::string ticker;
+      bool verified = false; // true: from a registration this wallet scanned; false: reported by the daemon
+    };
+    // Reads the display fields of a daemon get_token_info reply. The reply is
+    // unauthenticated, so the result is always marked unverified. nullopt if
+    // the reply has no usable decimal point.
+    static std::optional<token_display_info> parse_unverified_token_info(const nlohmann::json& reply);
+    // Ticker and decimal point of a token, looked up in this order:
+    //  1. the registration this wallet scanned (verified, no daemon call);
+    //  2. an earlier daemon reply remembered by this wallet object;
+    //  3. the daemon's get_token_info (unverified; remembered for next time).
+    // nullopt if the wallet has not scanned the registration and the daemon is
+    // unreachable or does not know the token; that result is not remembered,
+    // so the next call asks again.
+    std::optional<token_display_info> get_token_display_info(const crypto::token_id& token_id);
+
     // What the token operation carried in an unsigned transaction's extra will
     // do once signed. Decoded from the extra itself (the bytes that get signed),
     // never from tx_type alone, so a cold-signing prompt can show it.
@@ -2014,6 +2036,10 @@ private:
     // token_id -> chain-validated metadata (decimal point, ticker), filled
     // from token registrations this wallet scanned. Persisted in the cache.
     std::unordered_map<crypto::token_id, token_cache_entry> m_token_descriptors;
+    // token_id -> metadata a daemon reported for a token whose registration
+    // this wallet has not scanned. Unverified, display only, not persisted.
+    std::mutex m_unverified_token_info_mutex;
+    std::unordered_map<crypto::token_id, token_display_info> m_unverified_token_info;
     payment_container m_payments;
     std::unordered_map<crypto::key_image, size_t> m_key_images;
     std::unordered_map<crypto::public_key, size_t> m_pub_keys;

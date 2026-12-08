@@ -675,7 +675,20 @@ namespace tools
       }
       std::vector<wallet::transfer_details> transfers;
       m_wallet->get_transfers(transfers);
-      std::map<crypto::token_id, std::string> token_tickers;
+      // Ticker of each held token and whether it is verified: from the
+      // registration the wallet scanned when it has one (no daemon call),
+      // otherwise from the daemon, unverified and asked once per wallet.
+      // Best-effort: an unknown token or unreachable daemon leaves the ticker
+      // empty instead of failing the whole balance query.
+      std::map<crypto::token_id, std::pair<std::string, bool>> token_tickers;
+      const auto resolve_ticker = [&](const crypto::token_id& token_id) -> const std::pair<std::string, bool>& {
+        if (const auto it = token_tickers.find(token_id); it != token_tickers.end())
+          return it->second;
+        auto& resolved = token_tickers[token_id];
+        if (const auto info = m_wallet->get_token_display_info(token_id))
+          resolved = {info->ticker, info->verified};
+        return resolved;
+      };
       // HF22: aggregate per-token balances from ZY transfer details
       {
         std::map<crypto::token_id, uint64_t> token_total, token_unlocked;
@@ -692,19 +705,7 @@ namespace tools
         {
           GET_BALANCE::token_balance_entry entry{};
           entry.token_id         = tools::type_to_hex(token_id);
-          // Resolve the human-readable ticker from the daemon's token descriptor
-          // (the wallet doesn't cache it), once per token; the per-subaddress
-          // entries below reuse it from token_tickers. Best-effort: if the
-          // daemon is unreachable or the token isn't found, leave it empty
-          // rather than failing the whole balance query.
-          try {
-            const auto res_info = m_wallet->json_rpc("get_token_info", {{"token_id", entry.token_id}});
-            if (res_info.contains("ticker") && res_info["ticker"].is_string())
-              token_tickers[token_id] = res_info["ticker"].get<std::string>();
-          } catch (const std::exception&) {
-            // leave ticker empty on lookup failure
-          }
-          entry.ticker           = token_tickers[token_id];
+          std::tie(entry.ticker, entry.ticker_verified) = resolve_ticker(token_id);
           entry.balance          = total;
           entry.unlocked_balance = token_unlocked.count(token_id) ? token_unlocked.at(token_id) : 0;
           res.token_balances.emplace_back(std::move(entry));
@@ -760,7 +761,7 @@ namespace tools
           {
             GET_BALANCE::token_balance_entry entry{};
             entry.token_id         = tools::type_to_hex(token_id);
-            entry.ticker           = token_tickers[token_id];
+            std::tie(entry.ticker, entry.ticker_verified) = resolve_ticker(token_id);
             entry.balance          = total;
             entry.unlocked_balance = subaddr_token_unlocked.count(token_id) ? subaddr_token_unlocked.at(token_id) : 0;
             info.token_balances.emplace_back(std::move(entry));
