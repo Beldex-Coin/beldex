@@ -3911,7 +3911,16 @@ namespace cryptonote::rpc {
     if (filter_owner && (req.owner.size() != 64 || !oxenc::is_hex(req.owner) || !tools::hex_to_type(req.owner, owner)))
       throw rpc_error{ERROR_WRONG_PARAM, "owner must be a 64-character hex public key"};
 
-    auto& db = m_core.get_blockchain_storage().get_db();
+    auto& blockchain = m_core.get_blockchain_storage();
+    auto& db = blockchain.get_db();
+    // A block's token state is written after the block itself, both under the
+    // blockchain lock. The owner index below is keyed by the chain tip, so the
+    // tip and the token state it is built from must belong together: take the
+    // lock before the snapshot, so the snapshot cannot fall between the two
+    // writes. Released as soon as the index has answered.
+    std::unique_lock chain_lock{blockchain, std::defer_lock};
+    if (filter_owner)
+      chain_lock.lock();
     cryptonote::db_rtxn_guard snapshot{db};
     const uint64_t offset = req.offset;
     // This endpoint is public: clamp the page size, whatever the page carries.
@@ -3959,18 +3968,22 @@ namespace cryptonote::rpc {
     else
     {
       // There is no owner index in the database: the owner lives in each
-      // token's state, so an owner filter loads the state of every token and
-      // matches it here. offset/count/total_count apply to the matching tokens.
-      for (const auto& id : db.get_all_token_ids())
-      {
-        const auto state = load_state(id);
-        if (state.descriptor.owner != owner)
-          continue;
-        const bool in_page = total_count >= offset && total_count - offset < count;
-        ++total_count;
-        if (in_page)
-          add_to_page(id, state);
-      }
+      // token's state, so finding an owner's tokens means loading the state of
+      // every token. This endpoint is public, so that scan runs once per chain
+      // tip and is reused; a request then only pays for its own page.
+      // offset/count/total_count apply to the matching tokens.
+      const crypto::hash tip = blockchain.get_tail_id();
+      const auto owned = m_token_owner_index.owned_by(tip, owner, [&](token_owner_index::owner_map& owners) {
+        for (const auto& id : db.get_all_token_ids())
+          owners[load_state(id).descriptor.owner].push_back(id);
+      });
+      chain_lock.unlock();
+
+      total_count = owned.size();
+      const uint64_t first = std::min<uint64_t>(offset, total_count);
+      const uint64_t last = first + std::min<uint64_t>(count, total_count - first);
+      for (uint64_t i = first; i < last; ++i)
+        add_to_page(owned[i], req.include_info ? load_state(owned[i]) : cryptonote::token_consensus_state{});
     }
 
     resp["token_ids"]    = std::move(token_ids);
