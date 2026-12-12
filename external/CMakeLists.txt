@@ -51,7 +51,11 @@ endif()
 
 if(NOT OXENMQ_FOUND)
   message(STATUS "Using in-tree oxenmq")
+  # oxenmq builds its bundled libzmq through include(LocalLibzmq). Our copy of that module
+  # builds the same libzmq release with the fix for the stream engine's !_io_error assertion.
+  list(INSERT CMAKE_MODULE_PATH 0 "${CMAKE_SOURCE_DIR}/cmake/oxenmq")
   add_subdirectory(loki-mq)
+  list(REMOVE_ITEM CMAKE_MODULE_PATH "${CMAKE_SOURCE_DIR}/cmake/oxenmq")
 else()
   add_library(oxenmq INTERFACE)
   target_link_libraries(oxenmq INTERFACE PkgConfig::OXENMQ)
