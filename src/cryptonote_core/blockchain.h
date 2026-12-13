@@ -1015,6 +1015,27 @@ namespace cryptonote
     void pop_blocks(uint64_t nblocks);
 
     /**
+     * @brief whether the chain can be rewound to `height` (its blocks from `height` up popped)
+     *
+     * Always so for a node that keeps the whole chain; a node that keeps a limited history can't
+     * rewind further back than that history, or than its master node list can go back to and
+     * replay from (logs an error if not).
+     */
+    bool can_rewind_to(uint64_t height) const;
+
+    /**
+     * @brief drops the bodies and transactions of the blocks that have left the history the
+     * database keeps (if it keeps a limited history), all of them, in a series of batches
+     *
+     * Blocks normally leave the history one at a time as new blocks are added, and are dropped
+     * then; this is for what has piled up beyond that, such as everything older than the history
+     * when a database that kept the whole chain is first set to keep less.
+     *
+     * @return false if dropping failed
+     */
+    bool drop_history();
+
+    /**
      * Rolls back the blockchain to the given height when necessary for admitting flash
      * transactions.
      */

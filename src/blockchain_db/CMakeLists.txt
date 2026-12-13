@@ -29,6 +29,7 @@
 
 add_library(blockchain_db
   blockchain_db.cpp
+  history.cpp
   lmdb/db_lmdb.cpp
   )
 

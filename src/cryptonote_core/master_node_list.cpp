@@ -110,7 +110,13 @@ namespace master_nodes
     }
 
     if (!loaded || m_state.height > current_height)
+    {
+      if (m_blockchain.get_db().history())
+        MERROR("The master node list stored in the database can't be used, and this node keeps only a limited "
+            "history of the blockchain, so the list can't be rebuilt from the blocks; the node will need to be "
+            "re-bootstrapped from a snapshot.");
       reset(true);
+    }
   }
 
   template <typename UnaryPredicate>
@@ -2191,6 +2197,27 @@ namespace master_nodes
     m_state.update_from_block(m_blockchain.get_db(), nettype, m_transient.state_history, m_transient.state_archive, {}, block, txs, m_master_node_keys);
   }
 
+  bool master_node_list::can_detach_to(uint64_t height) const
+  {
+    std::lock_guard lock(m_mn_mutex);
+    auto const &db = m_blockchain.get_db();
+    if (!db.history() || m_state.height < height)
+      return true;
+
+    // Mirrors blockchain_detached: the state at the height before the detach, failing that the
+    // archived state at the 10k boundary below it (from which the blocks after it get replayed),
+    // failing that a reinitialisation, which on a light node can't rescan the dropped blocks.
+    uint64_t const revert_to_height = height - 1;
+    if (auto it = m_transient.state_history.find(revert_to_height);
+        it != m_transient.state_history.end() && !it->only_loaded_quorums)
+      return true;
+    uint64_t const prev_interval = revert_to_height - (revert_to_height % STORE_LONG_TERM_STATE_INTERVAL);
+    if (auto it = m_transient.state_archive.find(prev_interval);
+        it != m_transient.state_archive.end() && !it->only_loaded_quorums)
+      return prev_interval + 1 >= db.history_start();
+    return false;
+  }
+
   void master_node_list::blockchain_detached(uint64_t height)
   {
     std::lock_guard lock(m_mn_mutex);
@@ -3474,15 +3501,20 @@ namespace master_nodes
 
             if ((serialized_entry.height % STORE_LONG_TERM_STATE_INTERVAL) == 0)
             {
-              state_t long_term_state                  = entry;
-              cryptonote::block const &block           = db.get_block_from_height(long_term_state.height + 1);
-              std::vector<cryptonote::transaction> txs = db.get_tx_list(block.tx_hashes);
-              long_term_state.update_from_block(db, m_blockchain.nettype(), {} /*state_history*/, {} /*state_archive*/, {} /*alt_states*/, block, txs, nullptr /*my_keys*/);
+              // (Needs the block after the entry, which a node keeping a limited history may have
+              // dropped: without it, only the entry's quorums are kept, like the other entries'.)
+              if (entry.height + 1 >= db.history_start())
+              {
+                state_t long_term_state                  = entry;
+                cryptonote::block const &block           = db.get_block_from_height(long_term_state.height + 1);
+                std::vector<cryptonote::transaction> txs = db.get_tx_list(block.tx_hashes);
+                long_term_state.update_from_block(db, m_blockchain.nettype(), {} /*state_history*/, {} /*state_archive*/, {} /*alt_states*/, block, txs, nullptr /*my_keys*/);
+                m_transient.state_archive.emplace_hint(m_transient.state_archive.begin(), std::move(long_term_state));
+              }
 
               entry.master_nodes_infos                = {};
               entry.key_image_blacklist                = {};
               entry.only_loaded_quorums                = true;
-              m_transient.state_archive.emplace_hint(m_transient.state_archive.begin(), std::move(long_term_state));
             }
             m_transient.state_archive.emplace_hint(m_transient.state_archive.begin(), std::move(entry));
           }

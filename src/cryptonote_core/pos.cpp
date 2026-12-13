@@ -743,12 +743,22 @@ bool POS::get_round_timings(cryptonote::Blockchain const &blockchain, uint64_t b
   if (!hf17 || blockchain.get_current_blockchain_height() < *hf17)
     return false;
 
-  cryptonote::block POS_genesis_block;
-  if (!blockchain.get_block_by_height(*hf17 - 1, POS_genesis_block))
+  // The timestamp of the block before HF17 comes from the block index, which is kept for every
+  // block, rather than from the block itself, which a node keeping a limited history has dropped.
+  uint64_t const POS_genesis_height = *hf17 - 1;
+  uint64_t POS_genesis_timestamp    = 0;
+  try
+  {
+    POS_genesis_timestamp = blockchain.get_db().get_block_timestamp(POS_genesis_height);
+  }
+  catch (const std::exception &e)
+  {
+    MERROR("Failed to get the timestamp of the POS genesis block " << POS_genesis_height << ": " << e.what());
     return false;
+  }
 
-  uint64_t const delta_height = block_height - cryptonote::get_block_height(POS_genesis_block);
-  times.genesis_timestamp     = POS::time_point(std::chrono::seconds(POS_genesis_block.timestamp));
+  uint64_t const delta_height = block_height - POS_genesis_height;
+  times.genesis_timestamp     = POS::time_point(std::chrono::seconds(POS_genesis_timestamp));
   times.prev_timestamp  = POS::time_point(std::chrono::seconds(prev_timestamp));
   times.ideal_timestamp  = POS::time_point(times.genesis_timestamp + (cryptonote::TARGET_BLOCK_TIME * delta_height)); //only for POS
 

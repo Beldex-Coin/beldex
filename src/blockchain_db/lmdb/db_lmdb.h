@@ -290,6 +290,12 @@ public:
   bool update_pruning() override;
   bool check_pruning() override;
 
+  uint64_t history() const override;
+  uint64_t history_start() const override;
+  uint64_t history_window_start() const override;
+  void set_history(uint64_t blocks) override;
+  uint64_t trim_history(uint64_t max_blocks) override;
+
   void add_alt_block(const crypto::hash &blkid, const cryptonote::alt_block_data_t &data, const cryptonote::blobdata &blob, const cryptonote::blobdata *checkpoint) override;
   bool get_alt_block(const crypto::hash &blkid, alt_block_data_t *data, cryptonote::blobdata *blob, cryptonote::blobdata *checkpoint) const override;
   void remove_alt_block(const crypto::hash &blkid) override;
@@ -449,7 +455,18 @@ private:
                              std::is_same_v<T, cryptonote::blobdata>, int> = 0>
   T get_and_convert_block_blob_from_height(uint64_t height) const;
 
+  // Reads a uint64_t from the properties table, or returns `missing` if it isn't there.
+  uint64_t get_uint64_property(const char* name, uint64_t missing = 0) const;
+  // Writes a uint64_t to the properties table, in the given write transaction.
+  void put_uint64_property(MDB_txn* txn, const char* name, uint64_t value);
+
+  // Drops the body of the block at `height` and the bodies of its transactions, keeping the
+  // block's index entries and its transactions' hashes: see trim_history.
+  void trim_block(uint64_t height);
+
   MDB_env* m_env;
+
+  cryptonote::network_type m_nettype = cryptonote::network_type::UNDEFINED;
 
   MDB_dbi m_blocks;
   MDB_dbi m_block_heights;

@@ -426,6 +426,10 @@ namespace master_nodes
 
     void block_add(const cryptonote::block& block, const std::vector<cryptonote::transaction>& txs, const cryptonote::checkpoint_t* checkpoint);
     void blockchain_detached(uint64_t height);
+    /// Whether blockchain_detached(height) could restore the list without rescanning blocks that
+    /// the blockchain database no longer keeps (always so for a database that keeps the whole
+    /// chain).
+    bool can_detach_to(uint64_t height) const;
     void init();
     void validate_miner_tx(const cryptonote::miner_tx_info& info) const;
     void alt_block_add(const cryptonote::block_add_info& info);

@@ -63,6 +63,8 @@ extern "C" {
 #include "checkpoints/checkpoints.h"
 #include "ringct/rctTypes.h"
 #include "blockchain_db/blockchain_db.h"
+#include "blockchain_db/history.h"
+#include "common/beldex.h"
 #include "ringct/rctSigs.h"
 #include "common/notify.h"
 #include "version.h"
@@ -224,6 +226,17 @@ namespace cryptonote
   , "Prune blockchain"
   , false
   };
+  static const command_line::arg_descriptor<std::string> arg_history = {
+    "history"
+  , "How much of the blockchain's history to keep: 'full' (the default for a new database) keeps "
+    "every block; a number of blocks, or a duration such as 2w, 10d or 240h, keeps the bodies and "
+    "transactions of only that many of the most recent blocks (at least a week's worth) and drops "
+    "older ones. Everything that validating new blocks and transactions needs is kept for the "
+    "whole chain, but a node keeping a limited history can't serve older blocks to syncing peers "
+    "or wallets. The setting is stored in the database, so it only needs to be given once; a "
+    "database that has dropped history can't keep the full history again."
+  , ""
+  };
   static const command_line::arg_descriptor<std::string> arg_reorg_notify = {
     "reorg-notify"
   , "Run a program for each reorg, '%s' will be replaced by the split height, "
@@ -345,6 +358,7 @@ namespace cryptonote
 #if 0 // TODO(beldex): Pruning not supported because of Master Node List
     command_line::add_arg(desc, arg_prune_blockchain);
 #endif
+    command_line::add_arg(desc, arg_history);
     command_line::add_arg(desc, arg_reorg_notify);
     command_line::add_arg(desc, arg_keep_alt_blocks);
 
@@ -753,6 +767,25 @@ namespace cryptonote
       return false;
     }
 
+    // The history the database keeps is stored in it; the option only changes that.
+    try
+    {
+      if (!command_line::is_arg_defaulted(vm, arg_history))
+        db->set_history(parse_history(command_line::get_arg(vm, arg_history)));
+    }
+    catch (const std::exception& e)
+    {
+      MFATAL(e.what());
+      return false;
+    }
+    if (uint64_t const history = db->history())
+    {
+      MGINFO("The blockchain database keeps the last " << history << " blocks of history");
+      if (auto complete = history_complete_at(history, db->history_start(), db->height()))
+        MWARNING("The blockchain database's history is incomplete: it keeps blocks from " << db->history_start()
+            << ", so the last " << history << " blocks of history will only all be there from block " << *complete);
+    }
+
     m_blockchain_storage.set_user_options(blocks_threads,
         sync_on_blocks, sync_threshold, sync_mode, fast_sync);
 
@@ -843,6 +876,12 @@ namespace cryptonote
 
     MGINFO("Loading checkpoints");
     CHECK_AND_ASSERT_MES(update_checkpoints_from_json_file(), false, "One or more checkpoints loaded from json conflicted with existing checkpoints.");
+
+    // With the master node list and the name system brought up to date (by the blockchain's init),
+    // drop whatever has left the history the database keeps, if it is limited: everything older
+    // than it, the first time a database that kept every block is set to keep less.
+    if (!m_blockchain_storage.get_db().is_read_only())
+      CHECK_AND_ASSERT_MES(m_blockchain_storage.drop_history(), false, "Failed to drop history that is no longer kept");
 
     r = m_miner.init(vm, m_nettype);
     CHECK_AND_ASSERT_MES(r, false, "Failed to initialize miner instance");
@@ -1834,6 +1873,17 @@ namespace cryptonote
         }
       }
     }
+
+    // Don't leave other threads locked out of building the cache if reading the blocks fails (such
+    // as when some are older than the history this node keeps).
+    bool const building_cache = cache_to > 0 && count > CACHE_EXCLUSIVE;
+    auto unmark_building = beldex::defer([&] {
+      if (building_cache && cache_to) // (else the build got to its end, which unmarks it)
+      {
+        std::unique_lock lock{m_coinbase_cache.mutex};
+        m_coinbase_cache.building = false;
+      }
+    });
 
     const uint64_t end = start_offset + count - 2;
     m_blockchain_storage.for_blocks_range(start_offset, end,

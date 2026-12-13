@@ -1963,16 +1963,14 @@ AND NOT EXISTS   (SELECT * FROM mappings WHERE owner.id = mappings.backup_owner_
     // settings->[top_hash|top_height] match what we expect. If they match, we
     // don't drop the DB but will load the missing blocks in a later step.
 
-    cryptonote::block bns_blk = {};
-    bool orphan               = false;
-    if (blockchain->get_block_by_hash(settings.top_hash, bns_blk, &orphan))
+    // (Looked up in the block index, which is kept for every block, rather than by reading the
+    // block itself, which a node keeping a limited history may have dropped.)
+    uint64_t top_block_height = 0;
+    if (blockchain->get_db().block_exists(settings.top_hash, &top_block_height) &&
+        settings.top_height == top_block_height)
     {
-      bool bns_height_matches = settings.top_height == cryptonote::get_block_height(bns_blk);
-      if (bns_height_matches && !orphan)
-      {
-        bns_height = settings.top_height;
-        bns_hash   = settings.top_hash;
-      }
+      bns_height = settings.top_height;
+      bns_hash   = settings.top_hash;
     }
 
     if (settings.top_height == bns_height && settings.top_hash == bns_hash)

@@ -1601,6 +1601,63 @@ public:
   virtual bool check_pruning() = 0;
 
   /**
+   * @brief gets the history the database keeps
+   *
+   * @return 0 if it keeps all of it (a full node), otherwise the number of recent blocks whose
+   * bodies and transactions it keeps (at least that many: see history_window in history.h).
+   */
+  virtual uint64_t history() const { return 0; }
+
+  /**
+   * @brief gets the height of the oldest block whose body (and transactions) the database still
+   * has: everything below it has been dropped as outside the history it keeps
+   */
+  virtual uint64_t history_start() const { return 0; }
+
+  /**
+   * @brief gets the height the history the database keeps starts at, by its setting
+   *
+   * Blocks below this are no longer kept, even when (until the database next drops what has left
+   * its history) they are still there, at or above history_start(): so nothing may count on them,
+   * such as a rewind of the chain.
+   */
+  virtual uint64_t history_window_start() const { return 0; }
+
+  /**
+   * @brief gets the oldest block of the history the database keeps that it can rely on
+   *
+   * This is the later of history_start() (the oldest block it still has) and
+   * history_window_start() (the oldest its setting keeps, which old blocks may not have been
+   * dropped down to yet).  The chain can't be rewound below it.
+   *
+   * @return 0 if it keeps every block, otherwise the height of that block
+   */
+  uint64_t history_floor() const;
+
+  /**
+   * @brief sets the history the database keeps: 0 to keep everything, otherwise the number of
+   * most recent blocks to keep the bodies and transactions of
+   *
+   * Blocks already dropped stay dropped: a larger history only fills up as the chain grows.  The
+   * blocks that leave the history are dropped by trim_history().
+   *
+   * @throw DB_ERROR if the backend can't keep a limited history, or when asked to keep
+   * everything again after keeping a limited history.
+   */
+  virtual void set_history(uint64_t blocks);
+
+  /**
+   * @brief drops the bodies and transactions of the blocks that have left the history the
+   * database keeps (see history_window), oldest first, up to `max_blocks` of them
+   *
+   * Must be called within a batch transaction (see batch_start).  Cheap when there is nothing to
+   * drop.  Does nothing for a database that keeps everything.
+   *
+   * @return the number of blocks dropped
+   */
+  virtual uint64_t trim_history(uint64_t max_blocks) { return 0; }
+
+  /**
    * @brief get the max block size
    */
   virtual uint64_t get_max_block_size() = 0;

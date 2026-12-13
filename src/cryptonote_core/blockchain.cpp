@@ -47,6 +47,7 @@
 #include "tx_pool.h"
 #include "blockchain.h"
 #include "blockchain_db/blockchain_db.h"
+#include "blockchain_db/history.h"
 #include "cryptonote_basic/cryptonote_boost_serialization.h"
 #include "cryptonote_config.h"
 #include "cryptonote_basic/miner.h"
@@ -317,6 +318,14 @@ bool Blockchain::load_missing_blocks_into_beldex_subsystems()
   
   int64_t const total_blocks = static_cast<int64_t>(end_height) - static_cast<int64_t>(start_height);
   if (total_blocks <= 0) return true;
+
+  if (uint64_t const history_start = m_db->history_start(); start_height < history_start)
+  {
+    MFATAL("Unable to bring the beldex subsystems up to date (mnl: " << mnl_height << ", bns: " << bns_height
+        << "): that needs the blocks from height " << start_height << ", but this node only keeps the history from height "
+        << history_start << ". Re-bootstrap the node from a snapshot.");
+    return false;
+  }
   if (total_blocks > 1)
     MGINFO("Loading blocks into beldex subsystems, scanning blockchain from height: " << start_height << " to: " << end_height << " (mnl: " << mnl_height << ", bns: " << bns_height << ")");
 
@@ -713,6 +722,61 @@ bool Blockchain::deinit()
   return true;
 }
 //------------------------------------------------------------------
+bool Blockchain::can_rewind_to(uint64_t height) const
+{
+  if (!m_db->history())
+    return true;
+  uint64_t const history_start = m_db->history_floor();
+  if (height >= history_start && m_master_node_list.can_detach_to(height))
+    return true;
+  MERROR("Refusing to rewind the blockchain to height " << height << ": that is further back than the history this "
+      "node keeps (from height " << history_start << "). If the network really has reorganized that far, "
+      "re-bootstrap the node from a snapshot.");
+  return false;
+}
+//------------------------------------------------------------------
+bool Blockchain::drop_history()
+{
+  std::unique_lock lock{*this};
+  uint64_t const first = m_db->history_start(), target = m_db->history_window_start();
+  if (first >= target)
+    return true;
+
+  MGINFO("Dropping the bodies and transactions of blocks " << first << " to " << (target - 1)
+      << ", which are older than the history this node keeps. This only takes long the first time.");
+  auto started = std::chrono::steady_clock::now(), last_report = started;
+  uint64_t dropped = 0;
+  for (;;)
+  {
+    uint64_t n = 0;
+    bool const stop_batch = m_db->batch_start();
+    try
+    {
+      n = m_db->trim_history(HISTORY_TRIM_BATCH_BLOCKS);
+    }
+    catch (const std::exception& e)
+    {
+      if (stop_batch)
+        m_db->batch_abort();
+      MERROR("Failed to drop history that is no longer kept: " << e.what());
+      return false;
+    }
+    if (stop_batch)
+      m_db->batch_stop();
+    dropped += n;
+    if (!n)
+      break;
+    if (auto now = std::chrono::steady_clock::now(); now - last_report >= 10s)
+    {
+      MGINFO("... dropped " << dropped << " of " << (target - first) << " blocks");
+      last_report = now;
+    }
+  }
+  MGINFO("Dropped the bodies and transactions of " << dropped << " blocks in "
+      << tools::friendly_duration(std::chrono::steady_clock::now() - started));
+  return true;
+}
+//------------------------------------------------------------------
 // This function removes blocks from the top of blockchain.
 // It starts a batch and calls private method pop_block_from_blockchain().
 void Blockchain::pop_blocks(uint64_t nblocks)
@@ -728,6 +792,12 @@ void Blockchain::pop_blocks(uint64_t nblocks)
     const uint64_t blockchain_height = m_db->height();
     if (blockchain_height > 0)
       nblocks = std::min(nblocks, blockchain_height - 1);
+    if (!can_rewind_to(blockchain_height - nblocks))
+    {
+      if (stop_batch)
+        m_db->batch_abort();
+      return;
+    }
 
     uint64_t constexpr PERCENT_PER_PROGRESS_UPDATE = 10;
     uint64_t const blocks_per_update               = (nblocks / PERCENT_PER_PROGRESS_UPDATE);
@@ -1113,6 +1183,11 @@ bool Blockchain::switch_to_alternative_blockchain(const std::list<block_extended
     LOG_ERROR("Attempting to move to an alternate chain, but it doesn't appear to connect to the main chain!");
     return false;
   }
+
+  // A light node can't go back further than the history it keeps (alternative blocks from before
+  // it are ignored, so this is only a safeguard).
+  if (uint64_t split_at; !m_db->block_exists(alt_chain.front().bl.prev_id, &split_at) || !can_rewind_to(split_at + 1))
+    return false;
 
   // pop blocks from the blockchain until the top block is the parent
   // of the front block of the alt chain.
@@ -1906,6 +1981,15 @@ bool Blockchain::handle_alternative_block(const block& b, const crypto::hash& id
   uint64_t const blk_height   = get_block_height(b);
   uint64_t const chain_height = get_current_blockchain_height();
 
+  // NOTE: A fork from before the history this node keeps could never be switched to
+  if (uint64_t const history_start = m_db->history_floor(); blk_height < history_start)
+  {
+    bvc.m_marked_as_orphaned = true;
+    MINFO("Ignoring alternative block " << id << " at height " << blk_height
+        << ": it is older than the history this node keeps (from height " << history_start << ")");
+    return true;
+  }
+
   // NOTE: Check block parent's existence
   alt_block_data_t prev_data = {};
   bool parent_in_alt  = m_db->get_alt_block(b.prev_id, &prev_data, NULL, nullptr /*checkpoint_blob*/);
@@ -2661,13 +2745,16 @@ bool Blockchain::get_blocks(const std::vector<crypto::hash>& block_ids, std::vec
   LOG_PRINT_L3("Blockchain::" << __func__);
   std::unique_lock lock{*this};
 
+  // Blocks older than the history the database keeps are missed like unknown ones: peers can ask
+  // for them (a well-behaved one won't), and must be told we haven't got them.
+  uint64_t const history_start = m_db->history_start();
   blocks.reserve(block_ids.size());
   for (const auto& block_hash : block_ids)
   {
     try
     {
       uint64_t height = 0;
-      if (m_db->block_exists(block_hash, &height))
+      if (m_db->block_exists(block_hash, &height) && height >= history_start)
       {
         blocks.push_back(std::make_pair(m_db->get_block_blob_from_height(height), block()));
         if (!parse_and_validate_block_from_blob(blocks.back().first, blocks.back().second))
@@ -2884,6 +2971,12 @@ bool Blockchain::find_blockchain_supplement(const uint64_t req_start_block, cons
     }
   }
 
+  if (uint64_t const history_start = m_db->history_start(); start_height < history_start)
+  {
+    MDEBUG("Unable to supply the blocks from height " << start_height << ": this node only keeps the blocks from height " << history_start);
+    return false;
+  }
+
   db_rtxn_guard rtxn_guard(m_db);
   total_height = get_current_blockchain_height();
   size_t count = 0, size = 0;
@@ -3031,7 +3124,15 @@ bool Blockchain::get_tx_outputs_gindexs(const crypto::hash& tx_id, size_t n_txes
     MERROR_VER("get_tx_outputs_gindexs failed to find transaction with id = " << tx_id);
     return false;
   }
-  indexs = m_db->get_tx_amount_output_indices(tx_index, n_txes);
+  try
+  {
+    indexs = m_db->get_tx_amount_output_indices(tx_index, n_txes);
+  }
+  catch (const TX_DNE& e) // (older than the history the database keeps)
+  {
+    MERROR_VER("get_tx_outputs_gindexs failed for transaction " << tx_id << ": " << e.what());
+    return false;
+  }
   CHECK_AND_ASSERT_MES(n_txes == indexs.size(), false, "Wrong indexs size");
 
   return true;
@@ -3047,7 +3148,16 @@ bool Blockchain::get_tx_outputs_gindexs(const crypto::hash& tx_id, std::vector<u
     MERROR_VER("get_tx_outputs_gindexs failed to find transaction with id = " << tx_id);
     return false;
   }
-  std::vector<std::vector<uint64_t>> indices = m_db->get_tx_amount_output_indices(tx_index, 1);
+  std::vector<std::vector<uint64_t>> indices;
+  try
+  {
+    indices = m_db->get_tx_amount_output_indices(tx_index, 1);
+  }
+  catch (const TX_DNE& e) // (older than the history the database keeps)
+  {
+    MERROR_VER("get_tx_outputs_gindexs failed for transaction " << tx_id << ": " << e.what());
+    return false;
+  }
   CHECK_AND_ASSERT_MES(indices.size() == 1, false, "Wrong indices size");
   indexs = indices.front();
   return true;
@@ -4967,6 +5077,29 @@ bool Blockchain::cleanup_handle_incoming_blocks(bool force_sync)
   catch (const std::exception &e)
   {
     MERROR("Exception in cleanup_handle_incoming_blocks: " << e.what());
+  }
+
+  // Drops what the added blocks have pushed out of the history kept (if it is limited): in a batch
+  // of its own, once they are stored, so that a failure here can't cost them.
+  if (success && m_batch_success && m_db->history())
+  {
+    bool stop_batch = false;
+    try
+    {
+      stop_batch = m_db->batch_start();
+      m_db->trim_history(HISTORY_TRIM_BATCH_BLOCKS);
+      if (stop_batch)
+        m_db->batch_stop();
+    }
+    catch (const std::exception& e)
+    {
+      MERROR("Failed to drop history that is no longer kept: " << e.what());
+      if (stop_batch)
+      {
+        try { m_db->batch_abort(); }
+        catch (const std::exception& e) { MERROR("Failed to abort dropping history: " << e.what()); }
+      }
+    }
   }
 
   if (success && m_sync_counter > 0)

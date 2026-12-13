@@ -316,6 +316,19 @@ transaction BlockchainDB::get_pruned_tx(const crypto::hash& h) const
   return tx;
 }
 
+uint64_t BlockchainDB::history_floor() const
+{
+  if (!history())
+    return 0;
+  return std::max(history_start(), history_window_start());
+}
+
+void BlockchainDB::set_history(uint64_t blocks)
+{
+  if (blocks)
+    throw DB_ERROR("This blockchain database can't keep a limited history");
+}
+
 void BlockchainDB::reset_stats()
 {
   num_calls = 0;

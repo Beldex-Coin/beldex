@@ -561,6 +561,10 @@ namespace cryptonote::rpc {
   /// - `untrusted` -- Indicates that the result was obtained using a bootstrap mode, and is therefore
   /// - `database_size` -- Current size of Blockchain data.  Over public RPC this is rounded up to the
   ///   next-largest GB value.
+  /// - `history` -- How many of the most recent blocks this node keeps the bodies and transactions of,
+  ///   if it keeps a limited history (see `--history`).  Omitted for a node that keeps every block.
+  /// - `history_start` -- The height of the oldest block this node still has the body of.  Only
+  ///   included along with `history`.
   /// - `version` -- Current version of this daemon, as a string.  For a public node this will just be
   ///   the major and minor version (e.g. "9"); for an admin rpc endpoint this will return the full
   ///   version (e.g. "9.2.1").

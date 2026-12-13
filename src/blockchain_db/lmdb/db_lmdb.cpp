@@ -49,6 +49,7 @@
 #include "ringct/rctOps.h"
 
 #include "checkpoints/checkpoints.h"
+#include "blockchain_db/history.h"
 #include "cryptonote_core/master_node_rules.h"
 #include "cryptonote_core/master_node_list.h"
 #include "cryptonote_core/uptime_proof.h"
@@ -65,10 +66,16 @@ enum struct lmdb_version
     v5,     // alt_block_data_1_t => alt_block_data_t: Alt block data has boolean for if the block was checkpointed
     v6,     // remigrate quorum_signature struct due to alignment change
     v7,     // rebuild the checkpoint table because v6 update in-place made MDB_LAST not give us the newest checkpoint
+    v8,     // v7 that keeps a limited history (see set_history); full databases stay v7
     _count
 };
 
-constexpr lmdb_version VERSION = tools::enum_top<lmdb_version>;
+// The version of a database that keeps the full history.  One that keeps a limited history is marked
+// LIMITED_HISTORY_VERSION instead, so that versions from before limited histories refuse to open it:
+// they would count only the blocks it still keeps and take it for a much shorter chain.
+constexpr lmdb_version VERSION = lmdb_version::v7;
+constexpr lmdb_version LIMITED_HISTORY_VERSION = lmdb_version::v8;
+static_assert(tools::enum_top<lmdb_version> == LIMITED_HISTORY_VERSION);
 
 namespace
 {
@@ -950,6 +957,11 @@ void BlockchainLMDB::remove_block()
   if ((result = mdb_cursor_del(m_cur_block_heights, 0)))
       throw1(DB_ERROR(lmdb_error("Failed to add removal of block height by hash to db transaction: ", result).c_str()));
 
+  // (Positioned here rather than counting on the caller having just read the top block through
+  // this cursor: dropping old history uses it too.)
+  MDB_val_copy<uint64_t> top_key(m_height - 1);
+  if ((result = mdb_cursor_get(m_cur_blocks, &top_key, NULL, MDB_SET)))
+      throw1(DB_ERROR(lmdb_error("Failed to locate block for removal: ", result).c_str()));
   if ((result = mdb_cursor_del(m_cur_blocks, 0)))
       throw1(DB_ERROR(lmdb_error("Failed to add removal of block to db transaction: ", result).c_str()));
 
@@ -1404,6 +1416,8 @@ void BlockchainLMDB::open(const fs::path& filename, cryptonote::network_type net
   if (m_open)
     throw0(DB_OPEN_FAILURE("Attempted to open db, but it's already open"));
 
+  m_nettype = nettype;
+
   if (fs::exists(filename))
   {
     if (!fs::is_directory(filename))
@@ -1559,8 +1573,8 @@ void BlockchainLMDB::open(const fs::path& filename, cryptonote::network_type net
 
   // get and keep current height
   MDB_stat db_stats;
-  if ((result = mdb_stat(txn, m_blocks, &db_stats)))
-    throw0(DB_ERROR(lmdb_error("Failed to query m_blocks: ", result).c_str()));
+  if ((result = mdb_stat(txn, m_block_info, &db_stats)))
+    throw0(DB_ERROR(lmdb_error("Failed to query m_block_info: ", result).c_str()));
   LOG_PRINT_L2("Setting m_height to: " << db_stats.ms_entries);
   uint64_t m_height = db_stats.ms_entries;
 
@@ -1573,7 +1587,7 @@ void BlockchainLMDB::open(const fs::path& filename, cryptonote::network_type net
     db_version_t db_version;
     std::memcpy(&db_version, v.mv_data, sizeof(db_version));
     bool failed = false;
-    if (db_version > static_cast<db_version_t>(VERSION))
+    if (db_version > static_cast<db_version_t>(VERSION) && db_version != static_cast<db_version_t>(LIMITED_HISTORY_VERSION))
     {
       MWARNING("Existing lmdb database was made by a later version (" << db_version << "). We don't know how it will change yet.");
       MFATAL("Existing lmdb database is incompatible with this version.");
@@ -2059,6 +2073,11 @@ bool BlockchainLMDB::prune_worker(int mode, uint32_t pruning_seed)
     throw0(DB_ERROR("Pruning seed not in range"));
   check_open();
 
+  // Transactions below this height have no body left to prune or check: they have left the
+  // history the database keeps (if limited).  (Read before the write transaction below starts: a
+  // thread can only have one transaction open.)
+  uint64_t const trimmed_below = history_start();
+
   auto t = std::chrono::steady_clock::now();
 
   size_t n_total_records = 0, n_prunable_records = 0, n_pruned_records = 0, commit_counter = 0;
@@ -2216,6 +2235,8 @@ bool BlockchainLMDB::prune_worker(int mode, uint32_t pruning_seed)
       txindex ti;
       memcpy(&ti, v.mv_data, sizeof(ti));
       const uint64_t block_height = ti.data.block_id;
+      if (block_height < trimmed_below)
+        continue;
       if (block_height + PRUNING_TIP_BLOCKS >= blockchain_height)
       {
         MDB_val_set(kp, ti.data.tx_id);
@@ -2341,6 +2362,157 @@ bool BlockchainLMDB::update_pruning()
 bool BlockchainLMDB::check_pruning()
 {
   return prune_worker(prune_mode_check, 0);
+}
+
+uint64_t BlockchainLMDB::get_uint64_property(const char* name, uint64_t missing) const
+{
+  check_open();
+
+  TXN_PREFIX_RDONLY();
+  RCURSOR(properties)
+  MDB_val_str(k, name);
+  MDB_val v;
+  int result = mdb_cursor_get(m_cur_properties, &k, &v, MDB_SET);
+  if (result == MDB_NOTFOUND)
+    return missing;
+  if (result)
+    throw0(DB_ERROR(lmdb_error(std::string("Failed to retrieve property ") + name + ": ", result)));
+  if (v.mv_size != sizeof(uint64_t))
+    throw0(DB_ERROR(std::string("Failed to retrieve property ") + name + ": unexpected value size"));
+  uint64_t value;
+  std::memcpy(&value, v.mv_data, sizeof(value));
+  return value;
+}
+
+void BlockchainLMDB::put_uint64_property(MDB_txn* txn, const char* name, uint64_t value)
+{
+  MDB_val_str(k, name);
+  MDB_val_set(v, value);
+  if (int result = mdb_put(txn, m_properties, &k, &v, 0))
+    throw0(DB_ERROR(lmdb_error(std::string("Failed to store property ") + name + ": ", result)));
+}
+
+uint64_t BlockchainLMDB::history() const
+{
+  return get_uint64_property("history");
+}
+
+uint64_t BlockchainLMDB::history_start() const
+{
+  return get_uint64_property("history_start");
+}
+
+uint64_t BlockchainLMDB::history_window_start() const
+{
+  uint64_t const keep = history();
+  if (!keep)
+    return 0;
+  uint64_t const chain_height = height();
+  uint64_t const window = history_window(m_nettype, keep, chain_height);
+  return chain_height > window ? chain_height - window : 0;
+}
+
+void BlockchainLMDB::set_history(uint64_t blocks)
+{
+  LOG_PRINT_L3("BlockchainLMDB::" << __func__);
+  check_open();
+
+  uint64_t const current = history();
+  if (blocks == current)
+    return;
+  if (!blocks)
+    throw0(DB_ERROR("This blockchain database keeps only the most recent " + std::to_string(current) +
+          " blocks of history, so it can't keep the full history again: to run a full node, sync a new "
+          "database or restore one from a full snapshot"));
+  if (blocks < HISTORY_MIN_BLOCKS)
+    throw0(DB_ERROR("A history of " + std::to_string(blocks) + " blocks is too short: it must be at least " +
+          std::to_string(HISTORY_MIN_BLOCKS) + " blocks"));
+  if (is_read_only())
+    throw0(DB_ERROR("Unable to change the history a read-only blockchain database keeps"));
+
+  TXN_PREFIX(0);
+  put_uint64_property(*txn_ptr, "history", blocks);
+  MDB_val_str(k, "version");
+  MDB_val_copy<uint32_t> v(static_cast<uint32_t>(LIMITED_HISTORY_VERSION));
+  if (int result = mdb_put(*txn_ptr, m_properties, &k, &v, 0))
+    throw0(DB_ERROR(lmdb_error("Failed to mark the database as keeping a limited history: ", result)));
+  TXN_POSTFIX_SUCCESS();
+}
+
+void BlockchainLMDB::trim_block(uint64_t height)
+{
+  mdb_txn_cursors *m_cursors = &m_wcursors;
+  CURSOR(blocks)
+  CURSOR(tx_indices)
+  CURSOR(txs_pruned)
+  CURSOR(txs_prunable)
+  CURSOR(txs_prunable_hash)
+  CURSOR(txs_prunable_tip)
+  CURSOR(tx_outputs)
+
+  MDB_val_copy<uint64_t> key(height);
+  MDB_val value;
+  int result = mdb_cursor_get(m_cur_blocks, &key, &value, MDB_SET);
+  if (result)
+    throw0(DB_ERROR(lmdb_error("Failed to find the body of block " + std::to_string(height) + " to drop: ", result)));
+
+  block blk;
+  if (!parse_and_validate_block_from_blob(std::string_view{static_cast<const char*>(value.mv_data), value.mv_size}, blk))
+    throw0(DB_ERROR("Failed to parse the body of block " + std::to_string(height) + " to drop"));
+
+  // Drops a transaction's body (pruned and prunable parts, prunable hash, pruning tip entry) and its
+  // list of output indices, keeping its index entry (hash, id, unlock time, height): every lookup by
+  // hash still finds it, and its id stays taken.  Its outputs and key images stay too.
+  auto drop_tx = [&](const crypto::hash& tx_hash) {
+    MDB_val_set(v, tx_hash);
+    if (int r = mdb_cursor_get(m_cur_tx_indices, (MDB_val *)&zerokval, &v, MDB_GET_BOTH))
+      throw0(DB_ERROR(lmdb_error("Failed to find transaction " + tools::type_to_hex(tx_hash) + " of block " +
+            std::to_string(height) + " to drop: ", r)));
+    uint64_t tx_id = static_cast<const txindex *>(v.mv_data)->data.tx_id;
+
+    bool required = true; // the pruned part: every transaction has one until dropped here
+    for (MDB_cursor *cur : {m_cur_txs_pruned, m_cur_txs_prunable, m_cur_txs_prunable_hash, m_cur_txs_prunable_tip, m_cur_tx_outputs})
+    {
+      MDB_val_set(k, tx_id);
+      int r = mdb_cursor_get(cur, &k, NULL, MDB_SET);
+      if (r == MDB_NOTFOUND && !required)
+        continue; // already pruned, a v1 transaction, or no longer at the pruning tip
+      if (r)
+        throw0(DB_ERROR(lmdb_error("Failed to find data of transaction " + tools::type_to_hex(tx_hash) + " to drop: ", r)));
+      if ((r = mdb_cursor_del(cur, 0)))
+        throw0(DB_ERROR(lmdb_error("Failed to drop data of transaction " + tools::type_to_hex(tx_hash) + ": ", r)));
+      required = false;
+    }
+  };
+
+  drop_tx(get_transaction_hash(blk.miner_tx));
+  for (const crypto::hash& tx_hash : blk.tx_hashes)
+    drop_tx(tx_hash);
+
+  // The cursor is still on the block: the drops above used the other tables' cursors.
+  if ((result = mdb_cursor_del(m_cur_blocks, 0)))
+    throw0(DB_ERROR(lmdb_error("Failed to drop the body of block " + std::to_string(height) + ": ", result)));
+}
+
+uint64_t BlockchainLMDB::trim_history(uint64_t max_blocks)
+{
+  LOG_PRINT_L3("BlockchainLMDB::" << __func__);
+  check_open();
+
+  if (!max_blocks)
+    return 0;
+  uint64_t const start = history_start();
+  uint64_t const window_start = history_window_start(); // 0 if the database keeps everything
+  if (start >= window_start)
+    return 0;
+  if (!m_write_txn || m_writer != boost::this_thread::get_id())
+    throw0(DB_ERROR("Unable to drop the history no longer kept: no write transaction is open"));
+
+  uint64_t const end = std::min(window_start, start + max_blocks);
+  for (uint64_t height = start; height < end; ++height)
+    trim_block(height);
+  put_uint64_property(*m_write_txn, "history_start", end);
+  return end - start;
 }
 
 bool BlockchainLMDB::for_all_txpool_txes(std::function<bool(const crypto::hash&, const txpool_tx_meta_t&, const cryptonote::blobdata*)> f, bool include_blob, bool include_unrelayed_txes) const
@@ -2551,7 +2723,12 @@ T BlockchainLMDB::get_and_convert_block_blob_from_height(uint64_t height) const
   MDB_val value;
   auto get_result = mdb_cursor_get(m_cur_blocks, &key, &value, MDB_SET);
   if (get_result == MDB_NOTFOUND)
+  {
+    if (uint64_t const start = history_start(); height < start && height < this->height())
+      throw0(BLOCK_DNE("Attempt to get block from height " + std::to_string(height) +
+            " failed -- it is older than the history this node keeps (from height " + std::to_string(start) + ")"));
     throw0(BLOCK_DNE(std::string("Attempt to get block from height ").append(std::to_string(height)).append(" failed -- block not in db").c_str()));
+  }
   else if (get_result)
     throw0(DB_ERROR("Error attempting to retrieve a block from the db"));
 
@@ -2655,8 +2832,8 @@ std::vector<uint64_t> BlockchainLMDB::get_block_cumulative_rct_outputs(const std
   RCURSOR(block_info);
 
   MDB_stat db_stats;
-  if ((result = mdb_stat(m_txn, m_blocks, &db_stats)))
-    throw0(DB_ERROR(lmdb_error("Failed to query m_blocks: ", result).c_str()));
+  if ((result = mdb_stat(m_txn, m_block_info, &db_stats)))
+    throw0(DB_ERROR(lmdb_error("Failed to query m_block_info: ", result).c_str()));
   for (size_t i = 0; i < heights.size(); ++i)
     if (heights[i] >= db_stats.ms_entries)
       throw0(BLOCK_DNE(std::string("Attempt to get rct distribution from height " + std::to_string(heights[i]) + " failed -- block size not in db").c_str()));
@@ -3008,10 +3185,11 @@ uint64_t BlockchainLMDB::height() const
   TXN_PREFIX_RDONLY();
   int result;
 
-  // get current height
+  // get current height: the block index has an entry for every block, unlike m_blocks, which
+  // loses the bodies of the blocks that leave the history the database keeps (if limited).
   MDB_stat db_stats;
-  if ((result = mdb_stat(m_txn, m_blocks, &db_stats)))
-    throw0(DB_ERROR(lmdb_error("Failed to query m_blocks: ", result).c_str()));
+  if ((result = mdb_stat(m_txn, m_block_info, &db_stats)))
+    throw0(DB_ERROR(lmdb_error("Failed to query m_block_info: ", result).c_str()));
   return db_stats.ms_entries;
 }
 
@@ -3274,9 +3452,11 @@ uint64_t BlockchainLMDB::get_tx_count() const
   TXN_PREFIX_RDONLY();
   int result;
 
+  // Every transaction keeps its index entry, even once its body has left the history the database
+  // keeps (if limited), so this counts them all (and gives the next transaction's id).
   MDB_stat db_stats;
-  if ((result = mdb_stat(m_txn, m_txs_pruned, &db_stats)))
-    throw0(DB_ERROR(lmdb_error("Failed to query m_txs_pruned: ", result).c_str()));
+  if ((result = mdb_stat(m_txn, m_tx_indices, &db_stats)))
+    throw0(DB_ERROR(lmdb_error("Failed to query m_tx_indices: ", result).c_str()));
 
   return db_stats.ms_entries;
 }
@@ -3422,9 +3602,10 @@ std::vector<std::vector<uint64_t>> BlockchainLMDB::get_tx_amount_output_indices(
   {
     int result = mdb_cursor_get(m_cur_tx_outputs, &k_tx_id, &v, op);
     if (result == MDB_NOTFOUND)
-      LOG_PRINT_L0("WARNING: Unexpected: tx has no amount indices stored in "
-          "tx_outputs, but it should have an empty entry even if it's a tx without "
-          "outputs");
+      // Every transaction has an entry (an empty one if it has no outputs), until it leaves the
+      // history the database keeps (if limited).
+      throw0(TX_DNE("Unable to get the output indices of transaction " + std::to_string(tx_id + amount_output_indices_set.size()) +
+            ": none stored (it may be older than the history this node keeps)"));
     else if (result)
       throw0(DB_ERROR(lmdb_error("DB error attempting to get data for tx_outputs[tx_index]", result).c_str()));
 
@@ -3493,6 +3674,12 @@ bool BlockchainLMDB::for_all_key_images(std::function<bool(const crypto::key_ima
 bool BlockchainLMDB::for_blocks_range(const uint64_t& h1, const uint64_t& h2, std::function<bool(uint64_t, const crypto::hash&, const cryptonote::block&)> f) const
 {
   check_open();
+
+  // The blocks below the history the database keeps (if limited) are gone: rather than silently
+  // skipping them, refuse.
+  if (uint64_t const start = history_start(); h1 < start)
+    throw0(BLOCK_DNE("Unable to enumerate blocks from height " + std::to_string(h1) +
+          ": that is older than the history this node keeps (from height " + std::to_string(start) + ")"));
 
   TXN_PREFIX_RDONLY();
   RCURSOR(blocks);
@@ -3568,7 +3755,7 @@ bool BlockchainLMDB::for_all_transactions(std::function<bool(const crypto::hash&
 
     ret = mdb_cursor_get(m_cur_txs_pruned, &k, &v, MDB_SET);
     if (ret == MDB_NOTFOUND)
-      break;
+      continue; // A transaction older than the history the database keeps: only its index remains
     if (ret)
       throw0(DB_ERROR(lmdb_error("Failed to enumerate transactions: ", ret).c_str()));
     transaction tx;
