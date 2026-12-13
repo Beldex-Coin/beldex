@@ -548,6 +548,12 @@ namespace master_nodes
     /// from core::on_idle so that an unclean shutdown does not force a full rescan on next start.
     void checkpoint_state();
 
+    /// The height of the first block that the list would replay after a restart (an unclean one
+    /// included) to be brought up to date from what is stored: a node keeping a limited history
+    /// (see --history) must keep that block and the ones after it.  If it is below `height`, the
+    /// list is stored first, to bring it up to the most recent blocks.
+    uint64_t stored_replay_height(uint64_t height);
+
     // Called via RPC from storage server/belnet to report a ping test result for a remote storage
     // server/belnet.
     //
@@ -728,6 +734,9 @@ namespace master_nodes
     // checkpoint state while at the chain tip so that an unclean exit only costs a short replay
     // instead of a full rescan from the hf9 height.
     uint64_t                      m_last_stored_height = 0;
+    // The block a restart would replay from: the one after the most recent state stored in full
+    // (see stored_replay_height).  0 when what is stored can't be relied on.
+    uint64_t                      m_stored_replay_height = 0;
     mutable std::shared_mutex     m_x25519_map_mutex;
 
     /// Maps x25519 pubkeys to registration pubkeys + last block seen value (used for expiry)

@@ -2238,6 +2238,7 @@ namespace master_nodes
     // high-water mark, otherwise checkpoint_state()'s guard suppresses every write until the chain
     // climbs back past it and the stale copy survives to be reloaded on the next start.
     m_last_stored_height = 0;
+    m_stored_replay_height = 0;
 
     uint64_t revert_to_height = height - 1;
     bool reinitialise         = false;
@@ -2767,6 +2768,13 @@ namespace master_nodes
       m_transient.cache_short_term_data.states.push_back(serialize_master_node_state_object(hf_version, *it, it->height < max_short_term_height /*only_serialize_quorums*/));
     }
 
+    // load() restores the last of these states, and only if it is stored in full: a restart then
+    // replays the blocks after it.  (Otherwise the list is rebuilt from the master nodes hard fork.)
+    auto const &stored_states = m_transient.cache_short_term_data.states;
+    uint64_t const replay_height = !stored_states.empty() && !stored_states.back().only_stored_quorums
+        ? stored_states.back().height + 1
+        : hard_fork_begins(m_blockchain.nettype(), hf::hf9_master_nodes).value_or(1);
+
     // Serialise one cache and hand it to the DB. The archiver owns an ostringstream whose buffer is
     // as large as the blob, so it is scoped to die before the write rather than being held alive
     // beside a copy of itself; the blob is moved out rather than appended into a member that would
@@ -2814,6 +2822,7 @@ namespace master_nodes
     if (write_archive)
       m_transient.state_added_to_archive = false; // else stays dirty for the next full store()
     m_last_stored_height = m_state.height;
+    m_stored_replay_height = replay_height;
     return true;
   }
 
@@ -3190,6 +3199,14 @@ namespace master_nodes
     else
       MWARNING("Failed to checkpoint the master node list at height " << height
                << "; an unclean shutdown will require a longer rescan on the next start");
+  }
+
+  uint64_t master_node_list::stored_replay_height(uint64_t height)
+  {
+    std::lock_guard lock(m_mn_mutex);
+    if (m_stored_replay_height < height && !store(false /*include_archive*/))
+      MWARNING("Failed to store the master node list, so the blocks it would replay after a restart can't be dropped");
+    return m_stored_replay_height;
   }
 
   void master_node_list::cleanup_proofs()
@@ -3621,6 +3638,7 @@ namespace master_nodes
     initialize_x25519_map();
 
     m_last_stored_height = m_state.height;
+    m_stored_replay_height = m_state.height + 1;
     MGINFO("Master node data loaded successfully, height: " << m_state.height);
     MGINFO(m_state.master_nodes_infos.size()
            << " nodes and " << m_transient.state_history.size() << " recent states loaded, " << m_transient.state_archive.size()
@@ -3643,6 +3661,7 @@ namespace master_nodes
 
     m_state.height = hard_fork_begins(m_blockchain.nettype(), hf::hf9_master_nodes).value_or(1) - 1;
     m_last_stored_height = m_state.height;
+    m_stored_replay_height = m_state.height + 1; // nothing stored: it would be rebuilt from here
   }
 
   size_t master_node_info::total_num_locked_contributions() const

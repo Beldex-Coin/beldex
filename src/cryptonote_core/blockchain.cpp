@@ -735,24 +735,35 @@ bool Blockchain::can_rewind_to(uint64_t height) const
   return false;
 }
 //------------------------------------------------------------------
+uint64_t Blockchain::blocks_to_drop(uint64_t max_blocks)
+{
+  uint64_t const first = m_db->history_start(), target = m_db->history_window_start();
+  if (first >= target)
+    return 0;
+  uint64_t const end = std::min(target, m_master_node_list.stored_replay_height(target));
+  return end > first ? std::min(max_blocks, end - first) : 0;
+}
+//------------------------------------------------------------------
 bool Blockchain::drop_history()
 {
   std::unique_lock lock{*this};
-  uint64_t const first = m_db->history_start(), target = m_db->history_window_start();
-  if (first >= target)
+  uint64_t const first = m_db->history_start(), total = blocks_to_drop(UINT64_MAX);
+  if (!total)
     return true;
 
-  MGINFO("Dropping the bodies and transactions of blocks " << first << " to " << (target - 1)
+  MGINFO("Dropping the bodies and transactions of blocks " << first << " to " << (first + total - 1)
       << ", which are older than the history this node keeps. This only takes long the first time.");
   auto started = std::chrono::steady_clock::now(), last_report = started;
   uint64_t dropped = 0;
   for (;;)
   {
-    uint64_t n = 0;
+    uint64_t n = blocks_to_drop(HISTORY_TRIM_BATCH_BLOCKS);
+    if (!n)
+      break;
     bool const stop_batch = m_db->batch_start();
     try
     {
-      n = m_db->trim_history(HISTORY_TRIM_BATCH_BLOCKS);
+      n = m_db->trim_history(n);
     }
     catch (const std::exception& e)
     {
@@ -768,7 +779,7 @@ bool Blockchain::drop_history()
       break;
     if (auto now = std::chrono::steady_clock::now(); now - last_report >= 10s)
     {
-      MGINFO("... dropped " << dropped << " of " << (target - first) << " blocks");
+      MGINFO("... dropped " << dropped << " of " << total << " blocks");
       last_report = now;
     }
   }
@@ -5086,10 +5097,13 @@ bool Blockchain::cleanup_handle_incoming_blocks(bool force_sync)
     bool stop_batch = false;
     try
     {
-      stop_batch = m_db->batch_start();
-      m_db->trim_history(HISTORY_TRIM_BATCH_BLOCKS);
-      if (stop_batch)
-        m_db->batch_stop();
+      if (uint64_t const n = blocks_to_drop(HISTORY_TRIM_BATCH_BLOCKS))
+      {
+        stop_batch = m_db->batch_start();
+        m_db->trim_history(n);
+        if (stop_batch)
+          m_db->batch_stop();
+      }
     }
     catch (const std::exception& e)
     {

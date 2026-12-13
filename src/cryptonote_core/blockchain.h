@@ -1036,6 +1036,16 @@ namespace cryptonote
     bool drop_history();
 
     /**
+     * @brief how many of the oldest blocks may be dropped now, at most `max_blocks`
+     *
+     * Those that have left the history the database keeps (if it is limited), except any that the
+     * master node list would replay after a restart to be brought up to date from its stored
+     * state (it is stored first if there are, so that those are only the most recent blocks).
+     * Must be called with the blockchain locked.
+     */
+    uint64_t blocks_to_drop(uint64_t max_blocks);
+
+    /**
      * Rolls back the blockchain to the given height when necessary for admitting flash
      * transactions.
      */
