@@ -323,6 +323,14 @@ uint64_t BlockchainDB::history_floor() const
   return std::max(history_start(), history_window_start());
 }
 
+uint64_t BlockchainDB::served_history() const
+{
+  if (!history())
+    return 0;
+  uint64_t const chain_height = height(), from = history_floor();
+  return chain_height > from ? chain_height - from : 1;
+}
+
 void BlockchainDB::set_history(uint64_t blocks)
 {
   if (blocks)

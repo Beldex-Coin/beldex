@@ -1974,6 +1974,7 @@ namespace cryptonote::rpc {
     if (ci.local_ip) info["local_ip"] = true;
     if (uint16_t port; tools::parse_int(ci.port, port) && port > 0) info["port"] = port;
     if (ci.pruning_seed) info["pruning_seed"] = ci.pruning_seed;
+    if (ci.history) info["history"] = ci.history;
     return info;
   }
 

@@ -1635,6 +1635,18 @@ public:
   uint64_t history_floor() const;
 
   /**
+   * @brief gets the history to advertise to peers: how many of the most recent blocks the
+   * database can serve them
+   *
+   * This is the blocks from history_floor() up, which can be more than history() (the
+   * history_window minimum) or fewer (just after the history is raised, until the chain grows
+   * into it).
+   *
+   * @return 0 if it keeps every block, otherwise the number of blocks it can serve (at least 1)
+   */
+  uint64_t served_history() const;
+
+  /**
    * @brief sets the history the database keeps: 0 to keep everything, otherwise the number of
    * most recent blocks to keep the bodies and transactions of
    *

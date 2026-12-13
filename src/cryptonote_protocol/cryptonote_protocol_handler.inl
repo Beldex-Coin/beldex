@@ -341,6 +341,7 @@ namespace cryptonote
 
       cnx.height = cntxt.m_remote_blockchain_height;
       cnx.pruning_seed = cntxt.m_pruning_seed;
+      cnx.history = cntxt.m_history;
       cnx.address_type = (uint8_t)cntxt.m_remote_address.get_type_id();
 
       connections.push_back(cnx);
@@ -354,6 +355,9 @@ namespace cryptonote
   template<class t_core>
   bool t_cryptonote_protocol_handler<t_core>::process_payload_sync_data(CORE_SYNC_DATA&& hshd, cryptonote_connection_context& context, bool is_inital)
   {
+    // (Kept up to date even when the rest of the sync data is ignored below.)
+    context.m_history = hshd.history;
+
     if(context.m_state == cryptonote_connection_context::state_before_handshake && !is_inital)
       return true;
 
@@ -382,6 +386,22 @@ namespace cryptonote
       if (log_stripes != PRUNING_LOG_STRIPES || tools::get_pruning_stripe(hshd.pruning_seed) > (1u << log_stripes))
       {
         MINFO("ERROR " << context << " peer claim unexpected pruning seed " << epee::string_tools::to_string_hex(hshd.pruning_seed) << ", disconnecting");
+        return false;
+      }
+    }
+
+    // A node keeping a limited history can't give a peer that is behind it the blocks older than
+    // that history.  Rather than let the peer find that out a request at a time (a peer from before
+    // the history field drops a connection that misses blocks, without marking it as failed, and
+    // so keeps coming back), turn it away at the handshake: a failed handshake makes it leave this
+    // node alone for a while (cryptonote::p2p::FAILED_ADDR_FORGET).
+    if (is_inital && hshd.current_height > 0)
+    {
+      if (uint64_t const history_start = m_core.get_blockchain_storage().get_db().history_start();
+          hshd.current_height < history_start)
+      {
+        MDEBUG(context << " peer is at height " << hshd.current_height << ", below the history this node keeps (from height "
+            << history_start << "), so this node can't help it sync: disconnecting");
         return false;
       }
     }
@@ -579,6 +599,7 @@ namespace cryptonote
     hshd.cumulative_difficulty = m_core.get_block_cumulative_difficulty(hshd.current_height);
     hshd.current_height +=1;
     hshd.pruning_seed = m_core.get_blockchain_pruning_seed();
+    hshd.history = m_core.get_blockchain_storage().get_db().served_history();
     auto our_flash_hashes = m_core.get_pool().get_flash_checksums();
     hshd.flash_blocks.reserve(our_flash_hashes.size());
     hshd.flash_hash.reserve(our_flash_hashes.size());
@@ -1898,6 +1919,16 @@ skip:
     if(!m_core.find_blockchain_supplement(arg.block_ids, r))
     {
       LOG_ERROR_CCONTEXT("Failed to handle NOTIFY_REQUEST_CHAIN.");
+      drop_connection(context, false, false);
+      return 1;
+    }
+    // The peer needs the blocks after the last one it has in common with us (the first of the
+    // entry): if this node keeps a limited history and they are older than it, it can't serve them.
+    if (uint64_t const history_start = m_core.get_blockchain_storage().get_db().history_start();
+        r.start_height + 1 < history_start)
+    {
+      MDEBUG(context << " peer needs the blocks from height " << (r.start_height + 1) << ", below the history this node keeps (from height "
+          << history_start << "): disconnecting");
       drop_connection(context, false, false);
       return 1;
     }
