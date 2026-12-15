@@ -2759,6 +2759,8 @@ namespace {
       throw wallet_rpc_error{error_code::NO_WALLET_DIR, "No wallet dir configured"};
 
     // early check for mandatory fields
+    if (req.filename.empty())
+      throw wallet_rpc_error{error_code::UNKNOWN_ERROR, "field 'filename' is mandatory. Please provide a wallet file name."};
     if (req.viewkey.empty())
       throw wallet_rpc_error{error_code::UNKNOWN_ERROR, "field 'viewkey' is mandatory. Please provide a view key you want to restore from."};
     if (req.address.empty())
@@ -2838,6 +2840,8 @@ namespace {
       throw wallet_rpc_error{error_code::NO_WALLET_DIR, "No wallet dir configured"};
 
     // early check for mandatory fields
+    if (req.filename.empty())
+      throw wallet_rpc_error{error_code::UNKNOWN_ERROR, "field 'filename' is mandatory. Please provide a wallet file name."};
     if (req.seed.empty())
       throw wallet_rpc_error{error_code::UNKNOWN_ERROR, "field 'seed' is mandatory. Please provide a seed you want to restore from."};
 
