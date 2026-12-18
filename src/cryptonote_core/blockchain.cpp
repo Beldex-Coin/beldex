@@ -2817,15 +2817,7 @@ bool Blockchain::get_transactions(const std::vector<crypto::hash>& txs_ids, std:
 {
   LOG_PRINT_L3("Blockchain::" << __func__);
   std::unique_lock lock{*this};
-  return _get_transactions(txs_ids, txs, missed_txs);
-}
-//------------------------------------------------------------------
-// Non-locking version of get_transactions. The caller must already hold the blockchain lock (or
-// otherwise guarantee that nothing is mutating the chain). This exists so that transactions can be
-// deserialised from several threads at once during a subsystem rescan: the LMDB layer gives each
-// thread its own read transaction, but taking the blockchain lock per call would serialise them.
-bool Blockchain::_get_transactions(const std::vector<crypto::hash>& txs_ids, std::vector<transaction>& txs, std::unordered_set<crypto::hash>* missed_txs) const
-{
+
   txs.reserve(txs_ids.size());
   cryptonote::blobdata tx;
   for (const auto& tx_hash : txs_ids)
