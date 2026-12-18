@@ -715,7 +715,7 @@ bool Blockchain::deinit()
 //------------------------------------------------------------------
 // This function removes blocks from the top of blockchain.
 // It starts a batch and calls private method pop_block_from_blockchain().
-void Blockchain::pop_blocks(uint64_t nblocks)
+bool Blockchain::pop_blocks(uint64_t nblocks)
 {
   uint64_t i = 0;
   auto lock = tools::unique_locks(m_tx_pool, *this);
@@ -749,12 +749,23 @@ void Blockchain::pop_blocks(uint64_t nblocks)
     LOG_ERROR("Error when popping blocks after processing " << i << " blocks: " << e.what());
     if (stop_batch)
       m_db->batch_abort();
-    return;
+    return false;
   }
 
-  exec_detach_hooks(*this, m_db->height(), m_blockchain_detached_hooks, /*by_pop_blocks=*/true);
+  // By the time the replay can fail, the hooks have already rewound the subsystems, so putting the
+  // popped blocks back wouldn't restore them: the blocks stay popped either way.
+  bool const subsystems_loaded = exec_detach_hooks(*this, m_db->height(), m_blockchain_detached_hooks, /*by_pop_blocks=*/true);
   if (stop_batch)
     m_db->batch_stop();
+
+  if (!subsystems_loaded)
+  {
+    MERROR("Popped " << i << " blocks to height " << m_db->height() << ", but the master node list and BNS could not be "
+           "brought up to date with the remaining chain. This node can't follow the chain until its database is restored "
+           "from a snapshot or resynced.");
+    return false;
+  }
+  return true;
 }
 //------------------------------------------------------------------
 // This function tells BlockchainDB to remove the top block from the
