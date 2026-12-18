@@ -86,6 +86,37 @@ namespace master_nodes
     return result;
   }
 
+  // A node keeping a limited history (BlockchainDB::history()) can't replay the blocks below
+  // history_start(), so the archived states from before it serve nothing: on mainnet that is
+  // ~150k states, close to 1 GB of memory for the life of the process. A rollback can only start
+  // from an archived boundary state whose following blocks are still there (see can_detach_to),
+  // and the quorum-only states archived below a boundary serve the replay from that boundary
+  // alone. So keep the boundary at or below history_start() with its quorums, and everything
+  // above it.
+  //
+  // Returns the height of the oldest archived state to keep: 0, all of them, on a full node.
+  static uint64_t archive_keep_from(cryptonote::BlockchainDB const &db)
+  {
+    if (!db.history())
+      return 0;
+    uint64_t const start    = db.history_start();
+    uint64_t const boundary = start - start % STORE_LONG_TERM_STATE_INTERVAL;
+    uint64_t const quorums  = VOTE_LIFETIME + VOTE_OR_TX_VERIFY_HEIGHT_BUFFER;
+    return boundary > quorums ? boundary - quorums : 0;
+  }
+
+  // Drops the archived states that archive_keep_from() doesn't keep. Returns true if it dropped
+  // any, which leaves the stored archive to be rewritten.
+  template <typename StateSet>
+  static bool trim_archive(StateSet &archive, cryptonote::BlockchainDB const &db)
+  {
+    auto const end = archive.lower_bound(archive_keep_from(db));
+    if (end == archive.begin())
+      return false;
+    archive.erase(archive.begin(), end);
+    return true;
+  }
+
   master_node_list::master_node_list(cryptonote::Blockchain &blockchain)
   : m_blockchain(blockchain) // Warning: don't touch `blockchain`, it gets initialized *after* us
   , m_master_node_keys(nullptr)
@@ -2180,6 +2211,9 @@ namespace master_nodes
       }
       m_transient.state_history.erase(m_transient.state_history.begin(), end_it);
 
+      if (trim_archive(m_transient.state_archive, m_blockchain.get_db()))
+        m_transient.state_added_to_archive = true;
+
       if (m_transient.old_quorum_states.size() > m_store_quorum_history)
         m_transient.old_quorum_states.erase(m_transient.old_quorum_states.begin(), m_transient.old_quorum_states.begin() + (m_transient.old_quorum_states.size() -  m_store_quorum_history));
     }
@@ -3538,11 +3572,21 @@ namespace master_nodes
         }
         else
         {
+          // Skips the states trim_archive() would drop rather than building them first: the next
+          // full store() then rewrites the archive without them.
+          uint64_t const keep_from = archive_keep_from(db);
           for (state_serialized &entry : data_in.states)
-            m_transient.state_archive.emplace_hint(m_transient.state_archive.end(), this, std::move(entry));
+          {
+            if (entry.height < keep_from)
+              m_transient.state_added_to_archive = true;
+            else
+              m_transient.state_archive.emplace_hint(m_transient.state_archive.end(), this, std::move(entry));
+          }
         }
       }
     }
+    if (trim_archive(m_transient.state_archive, db))
+      m_transient.state_added_to_archive = true;
 
     // NOTE: Deserialize short term state history
     if (!db.get_master_node_data(blob, false))
