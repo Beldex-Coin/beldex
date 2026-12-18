@@ -32,6 +32,9 @@
 #include <functional>
 #include <algorithm>
 #include <chrono>
+#if defined(__GLIBC__)
+#include <malloc.h>
+#endif
 #include <fmt/core.h>
 #include <oxenc/endian.h>
 #include <date/date.h>
@@ -115,6 +118,15 @@ namespace master_nodes
       return false;
     archive.erase(archive.begin(), end);
     return true;
+  }
+
+  // Gives the memory the allocator holds free back to the OS, where it can: glibc keeps freed memory
+  // for later allocations, so something large that is parsed once and dropped stays resident.
+  static void release_free_memory()
+  {
+#if defined(__GLIBC__)
+    malloc_trim(0);
+#endif
   }
 
   master_node_list::master_node_list(cryptonote::Blockchain &blockchain)
@@ -3500,6 +3512,7 @@ namespace master_nodes
 
     // NOTE: Deserialize long term state history
     uint64_t bytes_loaded = 0;
+    bool dropped_archived_states = false;
     auto &db = m_blockchain.get_db();
     cryptonote::db_rtxn_guard txn_guard{db};
     std::string blob;
@@ -3578,7 +3591,7 @@ namespace master_nodes
           for (state_serialized &entry : data_in.states)
           {
             if (entry.height < keep_from)
-              m_transient.state_added_to_archive = true;
+              dropped_archived_states = true;
             else
               m_transient.state_archive.emplace_hint(m_transient.state_archive.end(), this, std::move(entry));
           }
@@ -3586,6 +3599,8 @@ namespace master_nodes
       }
     }
     if (trim_archive(m_transient.state_archive, db))
+      dropped_archived_states = true;
+    if (dropped_archived_states)
       m_transient.state_added_to_archive = true;
 
     // NOTE: Deserialize short term state history
@@ -3687,6 +3702,12 @@ namespace master_nodes
     MGINFO(m_state.master_nodes_infos.size()
            << " nodes and " << m_transient.state_history.size() << " recent states loaded, " << m_transient.state_archive.size()
            << " historical states loaded, (" << tools::get_human_readable_bytes(bytes_loaded) << ")");
+
+    // Parsing the stored archive took memory for all of it, dropped states included, and the
+    // allocator would keep what they took. (The next full store() rewrites the archive without
+    // them, so later starts don't parse them at all.)
+    if (dropped_archived_states)
+      release_free_memory();
 
     LOG_PRINT_L1("master_node_list::load() returning success");
     return true;
