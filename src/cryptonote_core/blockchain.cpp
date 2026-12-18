@@ -303,10 +303,52 @@ uint64_t Blockchain::get_current_blockchain_height(bool lock) const
   return m_db->height();
 }
 //------------------------------------------------------------------
+// Loads a block's transactions, in block order, for the beldex subsystem rescan below.
+//
+// The master node list and BNS read only a transaction's prefix and RingCT base (its type, extra,
+// outputs, and the ecdhInfo/outPk that stake amounts are decoded from) and its hash. So read the
+// pruned form, which every transaction keeps. A pruned node has deleted the prunable part of every
+// transaction outside its own stripe and the most recent PRUNING_TIP_BLOCKS blocks, and a full read
+// of one fails. get_transactions() reports that only through its optional missed set, which the
+// rescan never passed, so the rescan used to replay those blocks without their transactions:
+// registrations, stakes, unlocks and state changes were silently dropped, and the subsystems came
+// out of the replay in a state the chain never had.
+//
+// For the same reason, a transaction that is missing outright is an error here, never skipped.
+//
+// Uses no Blockchain state beyond the DB: the caller holds the blockchain lock, and LMDB gives each
+// thread of the pool its own read transaction.
+static bool get_subsystem_transactions(const BlockchainDB& db, const std::vector<crypto::hash>& tx_hashes, std::vector<transaction>& txs)
+{
+  txs.clear();
+  txs.reserve(tx_hashes.size());
+  try
+  {
+    for (const crypto::hash& tx_hash : tx_hashes)
+    {
+      transaction& tx = txs.emplace_back();
+      if (!db.get_pruned_tx(tx_hash, tx))
+      {
+        MERROR("Transaction " << tx_hash << " is missing from the database");
+        return false;
+      }
+      // A v2+ transaction's hash covers its prunable part as well, so it can't be recomputed from
+      // the base. BNS records it and the master node list logs it: use the one the block names.
+      tx.set_hash(tx_hash);
+    }
+  }
+  catch (const std::exception& e)
+  {
+    MERROR("Failed to load a transaction from the database: " << e.what());
+    return false;
+  }
+  return true;
+}
+//------------------------------------------------------------------
 bool Blockchain::load_missing_blocks_into_beldex_subsystems()
 {
-  // Held for the whole scan: the tx deserialisation below runs on the thread pool and uses the
-  // non-locking _get_transactions, which requires that nothing mutates the chain meanwhile.
+  // Held for the whole scan: the tx deserialisation below runs on the thread pool and reads the DB
+  // without taking this lock, which requires that nothing mutates the chain meanwhile.
   // m_blockchain_lock is recursive, so this is safe when a caller already holds it.
   std::unique_lock lock{*this};
 
@@ -367,15 +409,13 @@ bool Blockchain::load_missing_blocks_into_beldex_subsystems()
 
     // Deserialising the transactions for a chunk dominates the scan and is independent per block,
     // so do it across the thread pool while the subsystem updates below stay strictly sequential.
-    // _get_transactions is the non-locking form: we already hold the blockchain lock for the whole
-    // scan, and LMDB hands each thread its own read transaction.
     std::vector<std::vector<cryptonote::transaction>> chunk_txs(blocks.size());
     {
       auto tx_load_start = clock::now();
       // Record which block failed, not just that one did: this aborts daemon startup, and the
-      // block identity is what tells an operator whether they are looking at a pruned or a
-      // corrupted database. Workers race to claim the slot; the lowest index wins so the message
-      // names the earliest failure rather than whichever thread finished first.
+      // block identity is what tells an operator where the database is damaged. Workers race to
+      // claim the slot; the lowest index wins so the message names the earliest failure rather
+      // than whichever thread finished first.
       constexpr size_t NO_FAILURE = std::numeric_limits<size_t>::max();
       std::atomic<size_t> failed_index{NO_FAILURE};
       tools::threadpool& tpool = tools::threadpool::getInstance();
@@ -383,7 +423,7 @@ bool Blockchain::load_missing_blocks_into_beldex_subsystems()
       for (size_t blk_index = 0; blk_index < blocks.size(); blk_index++)
       {
         tpool.submit(&waiter, [this, blk_index, &blocks, &chunk_txs, &failed_index]() {
-          if (_get_transactions(blocks[blk_index].tx_hashes, chunk_txs[blk_index]))
+          if (get_subsystem_transactions(*m_db, blocks[blk_index].tx_hashes, chunk_txs[blk_index]))
             return;
           size_t previous = failed_index.load(std::memory_order_relaxed);
           while (blk_index < previous &&
