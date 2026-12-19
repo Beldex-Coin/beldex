@@ -138,11 +138,15 @@ namespace cryptonote
   {
     LOG_PRINT_CCONTEXT_L2("callback fired");
     CHECK_AND_ASSERT_MES_CC( context.m_callback_request_count > 0, false, "false callback fired, but context.m_callback_request_count=" << context.m_callback_request_count);
+    // Take the idle-check flag while this callback is still counted. The idle
+    // timer counts its callback before it sets the flag, so whichever callback
+    // takes the flag, the idle check still sees any other callback that is due.
+    const bool idle_check_requested = context.m_sync_idle_check_requested.exchange(0);
     --context.m_callback_request_count;
 
     // The timer's callback is serialized with reads from this connection. Do
     // not turn it into an unsolicited chain request, or race a late response.
-    if (context.m_sync_idle_check_requested.exchange(0))
+    if (idle_check_requested)
     {
       check_no_request_sync_idle(context);
       return true;
@@ -1842,11 +1846,12 @@ skip:
       // Observe through the connection strand rather than changing protocol
       // state from the idle thread. Pending requests are observed too so that
       // they reset the idle observation. Existing callbacks retain priority.
+      // Count the callback before setting the flag (see on_callback).
       if (context.m_state == cryptonote_connection_context::state_synchronizing &&
-          context.m_callback_request_count == 0 &&
-          !context.m_sync_idle_check_requested.exchange(1))
+          context.m_callback_request_count == 0)
       {
         ++context.m_callback_request_count;
+        context.m_sync_idle_check_requested.store(1);
         m_p2p->request_callback(context);
       }
       return true;
