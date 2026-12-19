@@ -4943,8 +4943,14 @@ void Blockchain::block_longhash_worker(uint64_t height, const epee::span<const b
   {
     if (m_cancel)
       break;
+    const uint64_t block_height = height++;
+    // POS blocks are signed by their quorum and carry no proof of work, so nothing
+    // reads their RandomX hash. Computing it allocates a RandomX cache per seed and
+    // a VM per thread, which stay allocated until the daemon exits.
+    if (cryptonote::block_has_POS_components(block))
+      continue;
     crypto::hash id = get_block_hash(block);
-    crypto::hash pow = get_block_longhash_w_blockchain(m_nettype, this, block, height++, 0);
+    crypto::hash pow = get_block_longhash_w_blockchain(m_nettype, this, block, block_height, 0);
     map.emplace(id, pow);
   }
 }
