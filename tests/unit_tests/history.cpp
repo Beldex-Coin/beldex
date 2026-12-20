@@ -102,4 +102,9 @@ TEST(history, complete_at)
   EXPECT_EQ(history_complete_at(40320, 1000, 41319), 41320u);
   EXPECT_FALSE(history_complete_at(40320, 1000, 41320));
   EXPECT_FALSE(history_complete_at(40320, 1000, 1000000));
+  // No wrap-around near the top of the range: a history that would end past it is never complete
+  constexpr auto max = std::numeric_limits<uint64_t>::max();
+  EXPECT_EQ(history_complete_at(max, 1000, 20000), max);
+  EXPECT_EQ(history_complete_at(max - 1000, 1000, 20000), max);
+  EXPECT_EQ(history_complete_at(max - 1001, 1000, 20000), max - 1);
 }

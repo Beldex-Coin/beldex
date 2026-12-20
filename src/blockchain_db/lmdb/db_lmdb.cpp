@@ -1622,8 +1622,9 @@ void BlockchainLMDB::open(const fs::path& filename, cryptonote::network_type net
 
   if (!(mdb_flags & MDB_RDONLY))
   {
-    // only write version on an empty DB
-    if (m_height == 0)
+    // only write version on an empty DB that doesn't have one yet (one set to keep a limited
+    // history is marked as such before its first block is added, and must stay so)
+    if (m_height == 0 && get_result != MDB_SUCCESS)
     {
       MDB_val_str(k, "version");
       MDB_val_copy<db_version_t> v(static_cast<db_version_t>(VERSION));

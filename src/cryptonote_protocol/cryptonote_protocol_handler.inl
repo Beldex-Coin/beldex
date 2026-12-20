@@ -394,8 +394,9 @@ namespace cryptonote
     // that history.  Rather than let the peer find that out a request at a time (a peer from before
     // the history field drops a connection that misses blocks, without marking it as failed, and
     // so keeps coming back), turn it away at the handshake: a failed handshake makes it leave this
-    // node alone for a while (cryptonote::p2p::FAILED_ADDR_FORGET).
-    if (is_inital && hshd.current_height > 0)
+    // node alone for a while (cryptonote::p2p::FAILED_ADDR_FORGET).  Peers on hidden networks
+    // don't sync the chain from this node (see below), so this only applies to public ones.
+    if (is_inital && hshd.current_height > 0 && context.m_remote_address.get_zone() == epee::net_utils::zone::public_)
     {
       if (uint64_t const history_start = m_core.get_blockchain_storage().get_db().history_start();
           hshd.current_height < history_start)

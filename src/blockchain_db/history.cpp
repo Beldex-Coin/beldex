@@ -101,9 +101,14 @@ uint64_t parse_history(std::string_view value)
 
 std::optional<uint64_t> history_complete_at(uint64_t history, uint64_t start, uint64_t height)
 {
-  if (history == 0 || start == 0 || height >= start + history)
+  if (history == 0 || start == 0)
     return std::nullopt;
-  return start + history;
+  // (A history too long for start + history to fit is never complete.)
+  uint64_t const complete = history <= std::numeric_limits<uint64_t>::max() - start
+      ? start + history : std::numeric_limits<uint64_t>::max();
+  if (height >= complete)
+    return std::nullopt;
+  return complete;
 }
 
 }  // namespace cryptonote
