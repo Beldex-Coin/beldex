@@ -90,26 +90,21 @@ TEST(history, window)
   }
 }
 
-TEST(history, complete_at)
+TEST(history, complete_from)
 {
-  // Everything kept: always complete
-  EXPECT_FALSE(history_complete_at(0, 0, 100));
-  EXPECT_FALSE(history_complete_at(0, 500, 100));
+  // Everything kept: complete from the start
+  EXPECT_EQ(history_complete_from(0, 0), 0u);
+  EXPECT_EQ(history_complete_from(0, 500), 0u);
   // Nothing dropped yet: the history (whatever there is of it) is all there
-  EXPECT_FALSE(history_complete_at(40320, 0, 100));
-  // Kept from 1000: the last 40320 blocks are only all there at height 41320
-  EXPECT_EQ(history_complete_at(40320, 1000, 20000), 41320u);
-  EXPECT_EQ(history_complete_at(40320, 1000, 41319), 41320u);
-  EXPECT_FALSE(history_complete_at(40320, 1000, 41320));
-  EXPECT_FALSE(history_complete_at(40320, 1000, 1000000));
-  // A history so long that its end isn't a height is never complete, whatever the height
+  EXPECT_EQ(history_complete_from(40320, 0), 0u);
+  // Kept from 1000: the last 40320 blocks are only all there from height 41320
+  EXPECT_EQ(history_complete_from(40320, 1000), 41320u);
+  // A history ending at the last height is complete there, like any other...
   constexpr auto max = std::numeric_limits<uint64_t>::max();
-  static_assert(HISTORY_NEVER_COMPLETE == max);
-  EXPECT_EQ(history_complete_at(max, 1000, 20000), HISTORY_NEVER_COMPLETE);
-  EXPECT_EQ(history_complete_at(max, 1000, max), HISTORY_NEVER_COMPLETE);
-  EXPECT_EQ(history_complete_at(max - 999, 1000, max), HISTORY_NEVER_COMPLETE);
-  // One whose end is a height is complete there, like any other
-  EXPECT_EQ(history_complete_at(max - 1001, 1000, 20000), max - 1);
-  EXPECT_FALSE(history_complete_at(max - 1001, 1000, max - 1));
-  EXPECT_FALSE(history_complete_at(max - 1000, 1000, max));
+  EXPECT_EQ(history_complete_from(max - 1001, 1000), max - 1);
+  EXPECT_EQ(history_complete_from(max - 1000, 1000), max);
+  // ...but one ending past it is never complete
+  EXPECT_FALSE(history_complete_from(max - 999, 1000));
+  EXPECT_FALSE(history_complete_from(max, 1000));
+  EXPECT_FALSE(history_complete_from(max, max));
 }

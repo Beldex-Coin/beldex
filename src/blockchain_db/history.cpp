@@ -99,14 +99,11 @@ uint64_t parse_history(std::string_view value)
   return blocks;
 }
 
-std::optional<uint64_t> history_complete_at(uint64_t history, uint64_t start, uint64_t height)
+std::optional<uint64_t> history_complete_from(uint64_t history, uint64_t start)
 {
   if (history == 0 || start == 0)
-    return std::nullopt;
-  // A history so long that start + history isn't a height is never complete, whatever the height.
-  if (history > HISTORY_NEVER_COMPLETE - start)
-    return HISTORY_NEVER_COMPLETE;
-  if (height >= start + history)
+    return 0;
+  if (history > std::numeric_limits<uint64_t>::max() - start)
     return std::nullopt;
   return start + history;
 }

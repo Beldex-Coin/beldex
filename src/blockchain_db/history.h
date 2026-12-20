@@ -97,14 +97,12 @@ uint64_t history_window(network_type nettype, uint64_t history, uint64_t height)
 /// HISTORY_MIN_BLOCKS blocks.
 uint64_t parse_history(std::string_view value);
 
-/// What history_complete_at() gives for a history that will never be complete: one so long that the
-/// height it would be complete at isn't a height.
-inline constexpr uint64_t HISTORY_NEVER_COMPLETE = UINT64_MAX;
-
-/// For a database keeping `history` blocks whose oldest kept block body is at `start`, with
-/// `height` blocks in the chain: the height the chain has to reach before the database holds that
-/// whole history, if it doesn't yet (because the history was made larger than what had been kept
-/// until then), or HISTORY_NEVER_COMPLETE.
-std::optional<uint64_t> history_complete_at(uint64_t history, uint64_t start, uint64_t height);
+/// For a database keeping `history` blocks whose oldest kept block body is at `start`: the chain
+/// height from which it holds that whole history, or std::nullopt if there is none (the history is
+/// so long that start + history isn't a height).  This is 0 if the database keeps every block
+/// (`history` is 0) or has kept them all from the genesis block (`start` is 0).  Until the chain
+/// reaches it the history is incomplete, as it is after the history is made larger than what had
+/// been kept until then.
+std::optional<uint64_t> history_complete_from(uint64_t history, uint64_t start);
 
 }  // namespace cryptonote
