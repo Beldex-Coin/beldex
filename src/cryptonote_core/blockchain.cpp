@@ -5047,7 +5047,25 @@ bool Blockchain::update_checkpoints_from_json_file(const fs::path& file_path)
         LOG_ERROR("Local blockchain failed to pass a checkpoint, rolling back!");
         result = false;
         if (!can_rewind_to(block_height - 2))
+        {
+          // It can't.  The checkpoints added above are already stored, and the next start passes
+          // over the ones it has stored, so take back those this call added: the next start then
+          // checks them again and refuses again, rather than carrying on with this chain.
+          for (auto added = first_to_check; added != one_past_last_to_check; ++added)
+          {
+            if (added->height <= prev_max_height)
+              continue;
+            try
+            {
+              m_db->remove_block_checkpoint(added->height);
+            }
+            catch (const std::exception& e)
+            {
+              MERROR("Failed to take back the checkpoint at height " << added->height << ", what = " << e.what());
+            }
+          }
           break;
+        }
         std::list<block_and_checkpoint> empty;
         rollback_blockchain_switching(empty, block_height- 2);
       }
