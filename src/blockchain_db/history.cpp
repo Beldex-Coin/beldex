@@ -103,12 +103,12 @@ std::optional<uint64_t> history_complete_at(uint64_t history, uint64_t start, ui
 {
   if (history == 0 || start == 0)
     return std::nullopt;
-  // (A history too long for start + history to fit is never complete.)
-  uint64_t const complete = history <= std::numeric_limits<uint64_t>::max() - start
-      ? start + history : std::numeric_limits<uint64_t>::max();
-  if (height >= complete)
+  // A history so long that start + history isn't a height is never complete, whatever the height.
+  if (history > HISTORY_NEVER_COMPLETE - start)
+    return HISTORY_NEVER_COMPLETE;
+  if (height >= start + history)
     return std::nullopt;
-  return complete;
+  return start + history;
 }
 
 }  // namespace cryptonote

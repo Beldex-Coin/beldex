@@ -783,7 +783,8 @@ namespace cryptonote
       MGINFO("The blockchain database keeps the last " << history << " blocks of history");
       if (auto complete = history_complete_at(history, db->history_start(), db->height()))
         MWARNING("The blockchain database's history is incomplete: it keeps blocks from " << db->history_start()
-            << ", so the last " << history << " blocks of history will only all be there from block " << *complete);
+            << ", so the last " << history << " blocks of history will " << (*complete == HISTORY_NEVER_COMPLETE
+                ? "never all be there" : "only all be there from block " + std::to_string(*complete)));
     }
 
     m_blockchain_storage.set_user_options(blocks_threads,
