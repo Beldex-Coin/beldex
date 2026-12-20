@@ -5042,11 +5042,14 @@ bool Blockchain::update_checkpoints_from_json_file(const fs::path& file_path)
 
       if (!m_checkpoints.check_block(block_height, m_db->get_block_hash_from_height(block_height), nullptr))
       {
-        // roll back to a couple of blocks before the checkpoint
+        // roll back to a couple of blocks before the checkpoint, if this node can go back that far
+        // (can_rewind_to says why not, before any block is taken off)
         LOG_ERROR("Local blockchain failed to pass a checkpoint, rolling back!");
+        result = false;
+        if (!can_rewind_to(block_height - 2))
+          break;
         std::list<block_and_checkpoint> empty;
         rollback_blockchain_switching(empty, block_height- 2);
-        result = false;
       }
     }
 
