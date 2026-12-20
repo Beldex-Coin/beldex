@@ -1081,7 +1081,9 @@ namespace cryptonote::rpc {
   ///     otherwise.
   ///   - `history` -- for a peer that keeps a limited history (see `--history`), how many of the
   ///     blocks below `height` it can serve, going by the history it advertised; omitted for a peer
-  ///     that keeps every block.
+  ///     that keeps every block.  It is at least 1, which is also what a peer shows whose height
+  ///     has gone back to or below the oldest block it advertised, until it advertises its history
+  ///     again.
   ///
   /// Example output:
   /// ```json
