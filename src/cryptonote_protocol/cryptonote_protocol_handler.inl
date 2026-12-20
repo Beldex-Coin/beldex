@@ -346,7 +346,9 @@ namespace cryptonote
       // as it was, one that has gone back (a peer that reorganized to a shorter chain) takes as many
       // blocks off it.  A height that has gone back to or below the oldest block the peer advertised
       // leaves none of that history, which can't be shown as such (0 means every block): it shows
-      // as 1, the least a limited history can be, until the peer advertises its history again.
+      // as 1, the least a limited history can be, until this node takes in another advertisement
+      // from the peer (it ignores those that come while it is syncing from the peer: see
+      // process_payload_sync_data).
       cnx.history = cntxt.m_history;
       if (cnx.history && cnx.height < cntxt.m_history_height)
       {
