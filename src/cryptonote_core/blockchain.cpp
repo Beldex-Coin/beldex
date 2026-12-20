@@ -756,6 +756,11 @@ bool Blockchain::drop_history()
 
   MGINFO("Dropping the bodies and transactions of blocks " << first << " to " << (first + total - 1)
       << ", which are older than the history this node keeps. This only takes long the first time.");
+#ifdef ENABLE_SYSTEMD
+  // This runs while the daemon starts up: like the rescan, tell systemd that we're still at it
+  // (giving us 120s until the next notification).
+  sd_notify(0, "EXTEND_TIMEOUT_USEC=120000000\nSTATUS=Dropping history that is no longer kept");
+#endif
   auto started = std::chrono::steady_clock::now(), last_report = started;
   uint64_t dropped = 0;
   for (;;)
@@ -783,6 +788,10 @@ bool Blockchain::drop_history()
     if (auto now = std::chrono::steady_clock::now(); now - last_report >= 10s)
     {
       MGINFO("... dropped " << dropped << " of " << total << " blocks");
+#ifdef ENABLE_SYSTEMD
+      sd_notify(0, ("EXTEND_TIMEOUT_USEC=120000000\nSTATUS=Dropping history that is no longer kept; " + std::to_string(dropped)
+          + " of " + std::to_string(total) + " blocks").c_str());
+#endif
       last_report = now;
     }
   }
