@@ -1635,16 +1635,17 @@ public:
   uint64_t history_floor() const;
 
   /**
-   * @brief gets the history to advertise to peers: how many of the most recent blocks the
-   * database can serve them
+   * @brief gets the history to advertise to peers along with the chain height `chain_height`: how
+   * many of the blocks below that height the database can serve them
    *
-   * This is the blocks from history_floor() up, which can be more than history() (the
-   * history_window minimum) or fewer (just after the history is raised, until the chain grows
-   * into it).
+   * This is the blocks from history_floor() up to that height, which can be more than history()
+   * (the history_window minimum) or fewer (just after the history is raised, until the chain grows
+   * into it).  The floor is read when this is called: blocks added since `chain_height` was read
+   * can only have moved it up, which makes the answer smaller, never larger, than at that height.
    *
    * @return 0 if it keeps every block, otherwise the number of blocks it can serve (at least 1)
    */
-  uint64_t served_history() const;
+  uint64_t served_history(uint64_t chain_height) const;
 
   /**
    * @brief sets the history the database keeps: 0 to keep everything, otherwise the number of

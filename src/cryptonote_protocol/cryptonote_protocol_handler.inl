@@ -355,9 +355,6 @@ namespace cryptonote
   template<class t_core>
   bool t_cryptonote_protocol_handler<t_core>::process_payload_sync_data(CORE_SYNC_DATA&& hshd, cryptonote_connection_context& context, bool is_inital)
   {
-    // (Kept up to date even when the rest of the sync data is ignored below.)
-    context.m_history = hshd.history;
-
     if(context.m_state == cryptonote_connection_context::state_before_handshake && !is_inital)
       return true;
 
@@ -408,6 +405,10 @@ namespace cryptonote
     }
 
     context.m_remote_blockchain_height = hshd.current_height;
+    // Recorded with the height it was sent with: shown with an older height (get_connections), it
+    // would overstate how far back the peer serves blocks.  The messages that move the height on by
+    // themselves can only make it understate that.
+    context.m_history = hshd.history;
     context.m_pruning_seed = hshd.pruning_seed;
     if constexpr (PRUNING_DEBUG_SPOOF_SEED) {
       context.m_pruning_seed = tools::make_pruning_seed(1 + (context.m_remote_address.as<epee::net_utils::ipv4_network_address>().ip()) % (1 << PRUNING_LOG_STRIPES), PRUNING_LOG_STRIPES);
@@ -600,7 +601,7 @@ namespace cryptonote
     hshd.cumulative_difficulty = m_core.get_block_cumulative_difficulty(hshd.current_height);
     hshd.current_height +=1;
     hshd.pruning_seed = m_core.get_blockchain_pruning_seed();
-    hshd.history = m_core.get_blockchain_storage().get_db().served_history();
+    hshd.history = m_core.get_blockchain_storage().get_db().served_history(hshd.current_height);
     auto our_flash_hashes = m_core.get_pool().get_flash_checksums();
     hshd.flash_blocks.reserve(our_flash_hashes.size());
     hshd.flash_hash.reserve(our_flash_hashes.size());

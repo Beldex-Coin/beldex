@@ -27,7 +27,6 @@
 // STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF
 // THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-#include "common/beldex.h"
 #include "common/string_util.h"
 #include "cryptonote_basic/hardfork.h"
 #include "cryptonote_core/master_node_rules.h"
@@ -324,15 +323,11 @@ uint64_t BlockchainDB::history_floor() const
   return std::max(history_start(), history_window_start());
 }
 
-uint64_t BlockchainDB::served_history() const
+uint64_t BlockchainDB::served_history(uint64_t chain_height) const
 {
-  // Read everything in one transaction: a block added between reading the height and the floor
-  // would make the answer a block short.
-  bool const own_txn = block_rtxn_start();
-  BELDEX_DEFER { if (own_txn) block_rtxn_stop(); };
   if (!history())
     return 0;
-  uint64_t const chain_height = height(), from = history_floor();
+  uint64_t const from = history_floor();
   return chain_height > from ? chain_height - from : 1;
 }
 
