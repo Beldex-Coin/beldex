@@ -27,6 +27,7 @@
 // STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF
 // THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
+#include "common/beldex.h"
 #include "common/string_util.h"
 #include "cryptonote_basic/hardfork.h"
 #include "cryptonote_core/master_node_rules.h"
@@ -318,6 +319,11 @@ transaction BlockchainDB::get_pruned_tx(const crypto::hash& h) const
 
 uint64_t BlockchainDB::history_floor() const
 {
+  // Read it all in one transaction: a block added (dropping the oldest block kept) and a rewind
+  // between reading the oldest block and the window start could otherwise put the floor below the
+  // oldest block still there.
+  bool const own_txn = block_rtxn_start();
+  BELDEX_DEFER { if (own_txn) block_rtxn_stop(); };
   if (!history())
     return 0;
   return std::max(history_start(), history_window_start());

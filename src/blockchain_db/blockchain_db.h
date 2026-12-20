@@ -1628,7 +1628,7 @@ public:
    *
    * This is the later of history_start() (the oldest block it still has) and
    * history_window_start() (the oldest its setting keeps, which old blocks may not have been
-   * dropped down to yet).  The chain can't be rewound below it.
+   * dropped down to yet), both read in one read transaction.  The chain can't be rewound below it.
    *
    * @return 0 if it keeps every block, otherwise the height of that block
    */
