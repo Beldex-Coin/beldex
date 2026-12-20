@@ -3675,14 +3675,15 @@ bool BlockchainLMDB::for_blocks_range(const uint64_t& h1, const uint64_t& h2, st
 {
   check_open();
 
+  TXN_PREFIX_RDONLY();
+  RCURSOR(blocks);
+
   // The blocks below the history the database keeps (if limited) are gone: rather than silently
-  // skipping them, refuse.
+  // skipping them, refuse.  (Checked in this transaction, so that blocks dropped after the check
+  // can't end the enumeration early either.)
   if (uint64_t const start = history_start(); h1 < start)
     throw0(BLOCK_DNE("Unable to enumerate blocks from height " + std::to_string(h1) +
           ": that is older than the history this node keeps (from height " + std::to_string(start) + ")"));
-
-  TXN_PREFIX_RDONLY();
-  RCURSOR(blocks);
 
   MDB_val k;
   MDB_val v;
