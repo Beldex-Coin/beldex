@@ -740,7 +740,10 @@ uint64_t Blockchain::blocks_to_drop(uint64_t max_blocks)
   uint64_t const first = m_db->history_start(), target = m_db->history_window_start();
   if (first >= target)
     return 0;
-  uint64_t const end = std::min(target, m_master_node_list.stored_replay_height(target));
+  // Keep the blocks the master node list would replay after a restart, and the older ones that
+  // replaying the first of them reads.
+  uint64_t const end = std::min(target,
+      master_nodes::oldest_POS_entropy_block(m_master_node_list.stored_replay_height(target)));
   return end > first ? std::min(max_blocks, end - first) : 0;
 }
 //------------------------------------------------------------------

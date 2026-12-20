@@ -2251,8 +2251,9 @@ namespace master_nodes
       return true;
 
     // Mirrors blockchain_detached: the state at the height before the detach, failing that the
-    // archived state at the 10k boundary below it (from which the blocks after it get replayed),
-    // failing that a reinitialisation, which on a light node can't rescan the dropped blocks.
+    // archived state at the 10k boundary below it (from which the blocks after it get replayed,
+    // the first of them reading the blocks its POS quorum entropy comes from), failing that a
+    // reinitialisation, which on a light node can't rescan the dropped blocks.
     uint64_t const revert_to_height = height - 1;
     if (auto it = m_transient.state_history.find(revert_to_height);
         it != m_transient.state_history.end() && !it->only_loaded_quorums)
@@ -2260,7 +2261,7 @@ namespace master_nodes
     uint64_t const prev_interval = revert_to_height - (revert_to_height % STORE_LONG_TERM_STATE_INTERVAL);
     if (auto it = m_transient.state_archive.find(prev_interval);
         it != m_transient.state_archive.end() && !it->only_loaded_quorums)
-      return prev_interval + 1 >= db.history_start();
+      return oldest_POS_entropy_block(prev_interval + 1) >= db.history_start();
     return false;
   }
 

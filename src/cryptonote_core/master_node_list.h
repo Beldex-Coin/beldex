@@ -550,8 +550,9 @@ namespace master_nodes
 
     /// The height of the first block that the list would replay after a restart (an unclean one
     /// included) to be brought up to date from what is stored: a node keeping a limited history
-    /// (see --history) must keep that block and the ones after it.  If it is below `height`, the
-    /// list is stored first, to bring it up to the most recent blocks.
+    /// (see --history) must keep that block, the ones after it and the ones before it that
+    /// replaying it reads (see oldest_POS_entropy_block).  If it is below `height`, the list is
+    /// stored first, to bring it up to the most recent blocks.
     uint64_t stored_replay_height(uint64_t height);
 
     // Called via RPC from storage server/belnet to report a ping test result for a remote storage

@@ -46,6 +46,14 @@ namespace master_nodes {
   static_assert(POS_QUORUM_NUM_VALIDATORS >= POS_BLOCK_REQUIRED_SIGNATURES);
   static_assert(POS_QUORUM_ENTROPY_LAG >= POS_QUORUM_SIZE, "We need to pull atleast POS_QUORUM_SIZE number of blocks from the Blockchain, we can't if the amount of blocks to go back from the tip of the Blockchain is less than the blocks we need.");
 
+  // The oldest block whose body adding (or replaying) the block at `height` reads: its POS quorum
+  // entropy comes from its parent and the POS_QUORUM_ENTROPY_LAG blocks before that (see
+  // get_POS_entropy_for_next_block).  A node keeping a limited history needs the blocks from there on.
+  constexpr uint64_t oldest_POS_entropy_block(uint64_t height)
+  {
+    return height > POS_QUORUM_ENTROPY_LAG + 1 ? height - (POS_QUORUM_ENTROPY_LAG + 1) : 0;
+  }
+
   constexpr size_t POS_min_master_nodes(cryptonote::network_type nettype)
   {
     return (nettype == cryptonote::network_type::MAINNET) ? 50 : POS_QUORUM_SIZE;
