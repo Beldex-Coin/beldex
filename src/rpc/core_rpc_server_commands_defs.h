@@ -1080,7 +1080,8 @@ namespace cryptonote::rpc {
   ///   - `local_ip` -- set to true if the peer is a non-public, local network connection; omitted
   ///     otherwise.
   ///   - `history` -- for a peer that keeps a limited history (see `--history`), how many of the
-  ///     most recent blocks it says it can serve; omitted for a peer that keeps every block.
+  ///     blocks below `height` it can serve, going by the history it advertised; omitted for a peer
+  ///     that keeps every block.
   ///
   /// Example output:
   /// ```json

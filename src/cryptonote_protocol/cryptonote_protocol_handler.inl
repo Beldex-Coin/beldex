@@ -341,7 +341,16 @@ namespace cryptonote
 
       cnx.height = cntxt.m_remote_blockchain_height;
       cnx.pruning_seed = cntxt.m_pruning_seed;
+      // The history the peer advertised, as of the height shown with it, so that the two together
+      // never reach back further than it did: a height that has moved on since leaves the history
+      // as it was, one that has gone back (a peer that reorganized to a shorter chain) takes as many
+      // blocks off it.
       cnx.history = cntxt.m_history;
+      if (cnx.history && cnx.height < cntxt.m_history_height)
+      {
+        uint64_t const back = cntxt.m_history_height - cnx.height;
+        cnx.history = cnx.history > back ? cnx.history - back : 1;
+      }
       cnx.address_type = (uint8_t)cntxt.m_remote_address.get_type_id();
 
       connections.push_back(cnx);
@@ -405,10 +414,10 @@ namespace cryptonote
     }
 
     context.m_remote_blockchain_height = hshd.current_height;
-    // Recorded with the height it was sent with: shown with an older height (get_connections), it
-    // would overstate how far back the peer serves blocks.  The messages that move the height on by
-    // themselves can only make it understate that.
+    // Recorded with the height it was sent with, which other messages can move on or back by
+    // themselves: get_connections shows it as of the peer's latest height (see there).
     context.m_history = hshd.history;
+    context.m_history_height = hshd.current_height;
     context.m_pruning_seed = hshd.pruning_seed;
     if constexpr (PRUNING_DEBUG_SPOOF_SEED) {
       context.m_pruning_seed = tools::make_pruning_seed(1 + (context.m_remote_address.as<epee::net_utils::ipv4_network_address>().ip()) % (1 << PRUNING_LOG_STRIPES), PRUNING_LOG_STRIPES);
