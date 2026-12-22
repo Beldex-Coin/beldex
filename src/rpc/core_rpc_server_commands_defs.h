@@ -1789,7 +1789,9 @@ namespace cryptonote::rpc {
   ///
   /// Output:
   ///
-  /// - `status` -- General RPC status string. `"OK"` means everything looks good.
+  /// - `status` -- General RPC status string. `"OK"` means everything looks good. Anything else
+  ///   means the blocks could not be popped, or the master node list and BNS could not be brought
+  ///   up to date afterwards; the daemon log says which.
   /// - `height` -- Height of the blockchain after blocks have been popped.
   struct POP_BLOCKS : LEGACY
   {

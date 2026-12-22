@@ -100,15 +100,16 @@ int get_db_flags_from_mode(const std::string& db_mode)
   return db_flags;
 }
 
-int pop_blocks(cryptonote::core& core, int num_blocks)
+bool pop_blocks(cryptonote::core& core, int num_blocks)
 {
   bool use_batch = opt_batch;
 
   if (use_batch) core.get_blockchain_storage().get_db().batch_start();
 
+  bool popped = false;
   try
   {
-    core.get_blockchain_storage().pop_blocks(num_blocks);
+    popped = core.get_blockchain_storage().pop_blocks(num_blocks);
     if (use_batch)
     {
       core.get_blockchain_storage().get_db().batch_stop();
@@ -119,9 +120,10 @@ int pop_blocks(cryptonote::core& core, int num_blocks)
   {
     // There was an error, so don't commit pending data.
     // Destructor will abort write txn.
+    popped = false;
   }
 
-  return num_blocks;
+  return popped;
 }
 
 int check_flush(cryptonote::core &core, std::vector<block_complete_entry> &blocks, bool force)
@@ -715,8 +717,13 @@ int main(int argc, char* argv[])
   {
     num_blocks = command_line::get_arg(vm, arg_pop_blocks);
     MINFO("height: " << core.get_blockchain_storage().get_current_blockchain_height());
-    pop_blocks(core, num_blocks);
+    bool const popped = pop_blocks(core, num_blocks);
     MINFO("height: " << core.get_blockchain_storage().get_current_blockchain_height());
+    if (!popped)
+    {
+      MERROR("Failed to pop " << num_blocks << " blocks");
+      return 1;
+    }
     return 0;
   }
 

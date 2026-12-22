@@ -1010,9 +1010,17 @@ namespace cryptonote
     /**
      * @brief removes blocks from the top of the blockchain
      *
+     * The master node list and BNS are then rewound and brought up to date
+     * with the remaining chain.
+     *
      * @param nblocks number of blocks to be removed
+     *
+     * @return false if the blocks could not be removed, or if the master node
+     * list and BNS could not be brought up to date afterwards. In the second
+     * case the blocks stay removed, and the node can't follow the chain until
+     * its database is restored or resynced.
      */
-    void pop_blocks(uint64_t nblocks);
+    bool pop_blocks(uint64_t nblocks);
 
     /**
      * Rolls back the blockchain to the given height when necessary for admitting flash

@@ -2353,10 +2353,13 @@ namespace cryptonote::rpc {
   {
     PERF_TIMER(on_pop_blocks);
 
-    m_core.get_blockchain_storage().pop_blocks(pop_blocks.request.nblocks);
+    bool const popped = m_core.get_blockchain_storage().pop_blocks(pop_blocks.request.nblocks);
 
     pop_blocks.response["height"] = m_core.get_current_blockchain_height();
-    pop_blocks.response["status"] = STATUS_OK;
+    if (popped)
+      pop_blocks.response["status"] = STATUS_OK;
+    else
+      pop_blocks.response["status"] = "Failed to pop the blocks, or to bring the master node list and BNS up to date afterwards; see the daemon log";
   }
   //------------------------------------------------------------------------------------------------------------------------------
   void core_rpc_server::invoke(RELAY_TX& relay_tx, rpc_context context)
