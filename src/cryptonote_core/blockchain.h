@@ -923,7 +923,8 @@ namespace cryptonote
      *
      * @param height the height of the first block
      * @param blocks the blocks to be hashed
-     * @param map return-by-reference the hashes for each block
+     * @param map return-by-reference the hashes for each block without POS
+     * components (POS blocks are skipped)
      */
     void block_longhash_worker(uint64_t height, const epee::span<const block> &blocks,
         std::unordered_map<crypto::hash, crypto::hash> &map) const;
