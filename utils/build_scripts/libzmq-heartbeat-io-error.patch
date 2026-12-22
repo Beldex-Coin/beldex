@@ -1,0 +1,123 @@
+libzmq: stop a stream engine's heartbeat after its connection failed
+
+This is the source part of zeromq/libzmq pull request 4959 by Guzinowich
+(commits 22d2c5b60ffb and 95e6e1b9ecdd, 2026-12-02). The PR was still open on
+2026-12-11, and no libzmq release contains it. Its test changes are left out.
+The patch applies with `patch -p1 --fuzz=0` to zeromq 4.3.4 (bundled by
+oxen-mq 1.2.17 into beldexd) and 4.3.5 (beldex-storage-server 2.4.0 static
+build).
+
+1. When an engine whose input is stopped sees its socket fail, it removes the
+   fd and sets _io_error. That path now also cancels the heartbeat-interval
+   timer, which would otherwise call out_event() and fail
+   `zmq_assert (!_io_error)` (stream_engine_base.cpp:331 in 4.3.4, :310 in
+   4.3.5). ZMTP and WebSocket heartbeat commands are ignored after an I/O
+   error for the same reason. An armed heartbeat-timeout timer still tears the
+   engine down through error (timeout_error).
+2. When a session detaches its engine, it clears the pipe's stale
+   write-suspended state, so a reconnected engine does not get a spurious
+   restart_input() (the `_input_stopped` assertion).
+
+diff --git a/src/stream_engine_base.cpp b/src/stream_engine_base.cpp
+index 132c85d70d..e8f7ef9761 100644
+--- a/src/stream_engine_base.cpp
++++ b/src/stream_engine_base.cpp
+@@ -247,6 +247,10 @@ bool zmq::stream_engine_base_t::in_event_internal ()
+     if (_input_stopped) {
+         rm_fd (_handle);
+         _io_error = true;
++        if (_has_heartbeat_timer) {
++            cancel_timer (heartbeat_ivl_timer_id);
++            _has_heartbeat_timer = false;
++        }
+         return true; // TODO or return false in this case too?
+     }
+ 
+diff --git a/src/stream_engine_base.hpp b/src/stream_engine_base.hpp
+index 2042624d0b..6640d412b9 100644
+--- a/src/stream_engine_base.hpp
++++ b/src/stream_engine_base.hpp
+@@ -98,6 +98,7 @@ class stream_engine_base_t : public io_object_t, public i_engine
+     void reset_pollout () { io_object_t::reset_pollout (_handle); }
+     void set_pollout () { io_object_t::set_pollout (_handle); }
+     void set_pollin () { io_object_t::set_pollin (_handle); }
++    bool io_error () const { return _io_error; }
+     session_base_t *session () { return _session; }
+     socket_base_t *socket () { return _socket; }
+ 
+diff --git a/src/ws_engine.cpp b/src/ws_engine.cpp
+index 55590cdca5..e7011ae275 100644
+--- a/src/ws_engine.cpp
++++ b/src/ws_engine.cpp
+@@ -972,6 +972,9 @@ int zmq::ws_engine_t::produce_pong_message (msg_t *msg_)
+ 
+ int zmq::ws_engine_t::process_command_message (msg_t *msg_)
+ {
++    if (io_error ())
++        return 0;
++
+     if (msg_->is_ping ()) {
+         _next_msg = static_cast<int (stream_engine_base_t::*) (msg_t *)> (
+           &ws_engine_t::produce_pong_message);
+diff --git a/src/zmtp_engine.cpp b/src/zmtp_engine.cpp
+index 517959a018..e843650e97 100644
+--- a/src/zmtp_engine.cpp
++++ b/src/zmtp_engine.cpp
+@@ -483,6 +483,9 @@ int zmq::zmtp_engine_t::produce_pong_message (msg_t *msg_)
+ 
+ int zmq::zmtp_engine_t::process_heartbeat_message (msg_t *msg_)
+ {
++    if (io_error ())
++        return 0;
++
+     if (msg_->is_ping ()) {
+         // 16-bit TTL + \4PING == 7
+         const size_t ping_ttl_len = msg_t::ping_cmd_name_size + 2;
+diff --git a/src/pipe.cpp b/src/pipe.cpp
+index de74aaf7ac..70d9af3365 100644
+--- a/src/pipe.cpp
++++ b/src/pipe.cpp
+@@ -256,6 +256,12 @@ void zmq::pipe_t::flush ()
+         send_activate_read (_peer);
+ }
+ 
++void zmq::pipe_t::reset_out_active ()
++{
++    if (_state == active)
++        _out_active = true;
++}
++
+ void zmq::pipe_t::process_activate_read ()
+ {
+     if (!_in_active && (_state == active || _state == waiting_for_delimiter)) {
+diff --git a/src/pipe.hpp b/src/pipe.hpp
+index b5bc51e1e3..c83deb8ed8 100644
+--- a/src/pipe.hpp
++++ b/src/pipe.hpp
+@@ -89,6 +89,10 @@ class pipe_t ZMQ_FINAL : public object_t,
+     //  Flush the messages downstream.
+     void flush ();
+ 
++    //  Reset outbound active flag when the writer detaches while the pipe
++    //  is kept across reconnection.
++    void reset_out_active ();
++
+     //  Temporarily disconnects the inbound message stream and drops
+     //  all the messages on the fly. Causes 'hiccuped' event to be generated
+     //  in the peer.
+diff --git a/src/session_base.cpp b/src/session_base.cpp
+index e47745ecea..4fdeaa66c2 100644
+--- a/src/session_base.cpp
++++ b/src/session_base.cpp
+@@ -226,6 +226,11 @@ void zmq::session_base_t::clean_pipes ()
+     _pipe->rollback ();
+     _pipe->flush ();
+ 
++    //  The detached engine is no longer waiting for write_activated;
++    //  clear stale write-suspended state so a reconnected engine does
++    //  not receive a spurious restart_input().
++    _pipe->reset_out_active ();
++
+     //  Remove any half-read message from the in pipe.
+     while (_incomplete_in) {
+         msg_t msg;
