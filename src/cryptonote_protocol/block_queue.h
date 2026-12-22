@@ -92,6 +92,7 @@ namespace cryptonote
     bool has_next_span(uint64_t height, bool &filled, std::chrono::steady_clock::time_point& time, connection_id_t& connection_id) const;
     size_t get_data_size() const;
     size_t get_num_filled_spans() const;
+    bool empty() const;
     crypto::hash get_last_known_hash(const connection_id_t &connection_id) const;
     bool has_spans(const connection_id_t &connection_id) const;
     float get_speed(const connection_id_t &connection_id) const;

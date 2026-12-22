@@ -138,7 +138,20 @@ namespace cryptonote
   {
     LOG_PRINT_CCONTEXT_L2("callback fired");
     CHECK_AND_ASSERT_MES_CC( context.m_callback_request_count > 0, false, "false callback fired, but context.m_callback_request_count=" << context.m_callback_request_count);
+    // Take the idle-check flag while this callback is still counted. The idle
+    // timer counts its callback before it sets the flag, so whichever callback
+    // takes the flag, the idle check still sees any other callback that is due.
+    const bool idle_check_requested = context.m_sync_idle_check_requested.exchange(0);
     --context.m_callback_request_count;
+
+    // The timer's callback is serialized with reads from this connection. Do
+    // not turn it into an unsolicited chain request, or race a late response.
+    if (idle_check_requested)
+    {
+      check_no_request_sync_idle(context);
+      return true;
+    }
+    context.m_sync_idle_watch.observe(std::chrono::steady_clock::now(), 0, false);
 
     if(context.m_state == cryptonote_connection_context::state_synchronizing)
     {
@@ -1611,6 +1624,12 @@ namespace cryptonote
                     LOG_ERROR_CCONTEXT("span connection id not found");
 
                   remove_spans = true;
+                  // The shared queue can contain another peer's span. Reject
+                  // that peer's data without stranding this healthy downloader.
+                  // Leaving these scopes runs cleanup and releases m_sync_lock
+                  // before the ordinary download continuation at skip.
+                  if (span_connection_id != context.m_connection_id && !m_stopping)
+                    goto skip;
                   return 1;
                 }
               }
@@ -1658,6 +1677,10 @@ namespace cryptonote
                   LOG_ERROR_CCONTEXT("span connection id not found");
 
                 remove_spans = true;
+                // Validation may be running in a different peer's callback.
+                // Its next request is still needed after the bad span is gone.
+                if (span_connection_id != context.m_connection_id && !m_stopping)
+                  goto skip;
                 return 1;
               }
 
@@ -1820,9 +1843,59 @@ skip:
           m_p2p->request_callback(context);
         }
       }
+      // Observe through the connection strand rather than changing protocol
+      // state from the idle thread. Pending requests are observed too so that
+      // they reset the idle observation. Existing callbacks retain priority.
+      // Count the callback before setting the flag (see on_callback).
+      if (context.m_state == cryptonote_connection_context::state_synchronizing &&
+          context.m_callback_request_count == 0)
+      {
+        ++context.m_callback_request_count;
+        context.m_sync_idle_check_requested.store(1);
+        m_p2p->request_callback(context);
+      }
       return true;
     });
     return true;
+  }
+  //------------------------------------------------------------------------------------------------------------------------
+  template<class t_core>
+  void t_cryptonote_protocol_handler<t_core>::check_no_request_sync_idle(cryptonote_connection_context& context)
+  {
+    const auto now = std::chrono::steady_clock::now();
+    if (m_stopping || m_no_sync ||
+        context.m_state != cryptonote_connection_context::state_synchronizing ||
+        context.m_last_request_time || !context.m_requested_objects.empty() ||
+        context.m_callback_request_count != 0)
+    {
+      context.m_sync_idle_watch.observe(now, 0, false);
+      return;
+    }
+    // Never wait for a block-adder while holding a connection callback. A slow
+    // validation or queued span is work, not a pending-free sync stall.
+    const std::unique_lock sync{m_sync_lock, std::try_to_lock};
+    // Other peer observations use this same lock. Contention is not evidence
+    // of progress: skip this sample and recheck height and work next time.
+    if (!sync)
+      return;
+    if (!m_block_queue.empty())
+    {
+      context.m_sync_idle_watch.observe(now, 0, false);
+      return;
+    }
+    const uint64_t height = m_core.get_current_blockchain_height();
+    if (!context.m_sync_idle_watch.observe(now, height,
+          context.m_remote_blockchain_height > height))
+      return;
+
+    // No outstanding request or queued block can be invalidated here. Close
+    // only this idle session: ordinary discovery reconnects and restarts sync.
+    // Do not ban the host, change validation, restore data, or restart the node.
+    MCLOG(el::Level::Warning, "global", context << "closing stalled sync session: height " << height
+             << " unchanged across idle observations for at least " << sync_idle_watch::timeout.count()
+             << " seconds, with no pending request or queued blocks");
+    context.m_sync_idle_watch.observe(now, height, false);
+    drop_connection(context, false, false);
   }
   //------------------------------------------------------------------------------------------------------------------------
   template<class t_core>

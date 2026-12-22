@@ -135,6 +135,12 @@ void block_queue::remove_spans(const connection_id_t& connection_id, uint64_t st
   }
 }
 
+bool block_queue::empty() const
+{
+  std::unique_lock lock{mutex};
+  return blocks.empty();
+}
+
 uint64_t block_queue::get_max_block_height() const
 {
   std::unique_lock lock{mutex};
