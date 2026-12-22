@@ -341,6 +341,20 @@ namespace cryptonote
 
       cnx.height = cntxt.m_remote_blockchain_height;
       cnx.pruning_seed = cntxt.m_pruning_seed;
+      // The history the peer advertised, as of the height shown with it, so that the two together
+      // never reach back further than it did: a height that has moved on since leaves the history
+      // as it was, one that has gone back (a peer that reorganized to a shorter chain) takes as many
+      // blocks off it.  A height that has gone back to or below the oldest block the peer advertised
+      // leaves none of that history, which can't be shown as such (0 means every block): it shows
+      // as 1, the least a limited history can be, until this node takes in another advertisement
+      // from the peer (it ignores those that come while it is syncing from the peer: see
+      // process_payload_sync_data).
+      cnx.history = cntxt.m_history;
+      if (cnx.history && cnx.height < cntxt.m_history_height)
+      {
+        uint64_t const back = cntxt.m_history_height - cnx.height;
+        cnx.history = cnx.history > back ? cnx.history - back : 1;
+      }
       cnx.address_type = (uint8_t)cntxt.m_remote_address.get_type_id();
 
       connections.push_back(cnx);
@@ -386,7 +400,28 @@ namespace cryptonote
       }
     }
 
+    // A node keeping a limited history can't give a peer that is behind it the blocks older than
+    // that history.  Rather than let the peer find that out a request at a time (a peer from before
+    // the history field drops a connection that misses blocks, without marking it as failed, and
+    // so keeps coming back), turn it away at the handshake: a failed handshake makes it leave this
+    // node alone for a while (cryptonote::p2p::FAILED_ADDR_FORGET).  Peers on hidden networks
+    // don't sync the chain from this node (see below), so this only applies to public ones.
+    if (is_inital && hshd.current_height > 0 && context.m_remote_address.get_zone() == epee::net_utils::zone::public_)
+    {
+      if (uint64_t const history_start = m_core.get_blockchain_storage().get_db().history_start();
+          hshd.current_height < history_start)
+      {
+        MDEBUG(context << " peer is at height " << hshd.current_height << ", below the history this node keeps (from height "
+            << history_start << "), so this node can't help it sync: disconnecting");
+        return false;
+      }
+    }
+
     context.m_remote_blockchain_height = hshd.current_height;
+    // Recorded with the height it was sent with, which other messages can move on or back by
+    // themselves: get_connections shows it as of the peer's latest height (see there).
+    context.m_history = hshd.history;
+    context.m_history_height = hshd.current_height;
     context.m_pruning_seed = hshd.pruning_seed;
     if constexpr (PRUNING_DEBUG_SPOOF_SEED) {
       context.m_pruning_seed = tools::make_pruning_seed(1 + (context.m_remote_address.as<epee::net_utils::ipv4_network_address>().ip()) % (1 << PRUNING_LOG_STRIPES), PRUNING_LOG_STRIPES);
@@ -579,6 +614,7 @@ namespace cryptonote
     hshd.cumulative_difficulty = m_core.get_block_cumulative_difficulty(hshd.current_height);
     hshd.current_height +=1;
     hshd.pruning_seed = m_core.get_blockchain_pruning_seed();
+    hshd.history = m_core.get_blockchain_storage().get_db().served_history(hshd.current_height);
     auto our_flash_hashes = m_core.get_pool().get_flash_checksums();
     hshd.flash_blocks.reserve(our_flash_hashes.size());
     hshd.flash_hash.reserve(our_flash_hashes.size());
@@ -1898,6 +1934,16 @@ skip:
     if(!m_core.find_blockchain_supplement(arg.block_ids, r))
     {
       LOG_ERROR_CCONTEXT("Failed to handle NOTIFY_REQUEST_CHAIN.");
+      drop_connection(context, false, false);
+      return 1;
+    }
+    // The peer needs the blocks after the last one it has in common with us (the first of the
+    // entry): if this node keeps a limited history and they are older than it, it can't serve them.
+    if (uint64_t const history_start = m_core.get_blockchain_storage().get_db().history_start();
+        r.start_height + 1 < history_start)
+    {
+      MDEBUG(context << " peer needs the blocks from height " << (r.start_height + 1) << ", below the history this node keeps (from height "
+          << history_start << "): disconnecting");
       drop_connection(context, false, false);
       return 1;
     }

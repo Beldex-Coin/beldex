@@ -561,6 +561,10 @@ namespace cryptonote::rpc {
   /// - `untrusted` -- Indicates that the result was obtained using a bootstrap mode, and is therefore
   /// - `database_size` -- Current size of Blockchain data.  Over public RPC this is rounded up to the
   ///   next-largest GB value.
+  /// - `history` -- How many of the most recent blocks this node keeps the bodies and transactions of,
+  ///   if it keeps a limited history (see `--history`).  Omitted for a node that keeps every block.
+  /// - `history_start` -- The height of the oldest block this node still has the body of.  Only
+  ///   included along with `history`.
   /// - `version` -- Current version of this daemon, as a string.  For a public node this will just be
   ///   the major and minor version (e.g. "9"); for an admin rpc endpoint this will return the full
   ///   version (e.g. "9.2.1").
@@ -1075,6 +1079,12 @@ namespace cryptonote::rpc {
   ///   - `localhost` -- set to true if the peer is a localhost connection; omitted otherwise.
   ///   - `local_ip` -- set to true if the peer is a non-public, local network connection; omitted
   ///     otherwise.
+  ///   - `history` -- for a peer that keeps a limited history (see `--history`), how many of the
+  ///     blocks below `height` it can serve, going by the history it advertised; omitted for a peer
+  ///     that keeps every block.  It is at least 1, which is also what a peer shows whose height
+  ///     has gone back to or below the oldest block it advertised, until this node takes in another
+  ///     advertisement of its history (it ignores those that come while it is syncing from that
+  ///     peer).
   ///
   /// Example output:
   /// ```json

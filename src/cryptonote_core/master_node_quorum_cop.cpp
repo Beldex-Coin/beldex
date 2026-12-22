@@ -38,6 +38,7 @@
 #include "common/util.h"
 #include "epee/net/local_ip.h"
 #include <oxenc/endian.h>
+#include <optional>
 
 #include "common/beldex_integration_test_hooks.h"
 
@@ -172,12 +173,19 @@ namespace master_nodes
         // IP change checks
         if (ips[0].first && ips[1].first) {
             // Figure out when we last had a blockchain-level IP change penalty (or when we registered);
-            // we only consider IP changes starting two hours after the last IP penalty.
-            std::vector<cryptonote::block> blocks;
-            if (m_core.get_blocks(info.last_ip_change_height, 1, blocks)) {
+            // we only consider IP changes starting two hours after the last IP penalty.  (The
+            // block's timestamp comes from the block index, which is kept for every block, rather
+            // than from the block itself, which a node keeping a limited history may have dropped.)
+            std::optional<uint64_t> last_ip_change_timestamp;
+            try {
+                last_ip_change_timestamp = m_core.get_blockchain_storage().get_db().get_block_timestamp(info.last_ip_change_height);
+            } catch (const std::exception &e) {
+                LOG_PRINT_L1("Unable to get the timestamp of block " << info.last_ip_change_height << ": " << e.what());
+            }
+            if (last_ip_change_timestamp) {
                 uint64_t find_ips_used_since = std::max(
                         uint64_t(std::time(nullptr)) - std::chrono::seconds{IP_CHANGE_WINDOW}.count(),
-                        uint64_t(blocks[0].timestamp) + std::chrono::seconds{IP_CHANGE_BUFFER}.count());
+                        *last_ip_change_timestamp + std::chrono::seconds{IP_CHANGE_BUFFER}.count());
                 if (ips[0].second > find_ips_used_since && ips[1].second > find_ips_used_since)
                     result.single_ip = false;
             }

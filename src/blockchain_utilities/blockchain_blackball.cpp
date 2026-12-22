@@ -1051,6 +1051,45 @@ static crypto::hash get_genesis_block_hash(const fs::path& filename)
   return genesis_block_hash;
 }
 
+// How many of the most recent blocks a blockchain database keeps the transactions of, if it keeps a
+// limited history (see the daemon's --history), or 0 if it keeps them all
+static uint64_t get_history(const fs::path& filename)
+{
+  MDB_env *env;
+  MDB_dbi dbi;
+  MDB_txn *txn;
+  int dbr;
+  bool tx_active = false;
+
+  dbr = mdb_env_create(&env);
+  if (dbr) throw std::runtime_error("Failed to create LDMB environment: " + std::string(mdb_strerror(dbr)));
+  BELDEX_DEFER { mdb_env_close(env); };
+  dbr = mdb_env_set_maxdbs(env, 1);
+  if (dbr) throw std::runtime_error("Failed to set max env dbs: " + std::string(mdb_strerror(dbr)));
+  dbr = mdb_env_open(env, filename.string().c_str(), MDB_RDONLY, 0664);
+  if (dbr) throw std::runtime_error("Failed to open blockchain database '"
+      + filename.u8string() + "': " + std::string(mdb_strerror(dbr)));
+
+  dbr = mdb_txn_begin(env, NULL, MDB_RDONLY, &txn);
+  if (dbr) throw std::runtime_error("Failed to create LMDB transaction: " + std::string(mdb_strerror(dbr)));
+  BELDEX_DEFER { if (tx_active) mdb_txn_abort(txn); };
+  tx_active = true;
+
+  dbr = mdb_dbi_open(txn, "properties", 0, &dbi);
+  if (dbr == MDB_NOTFOUND)
+    return 0;
+  if (dbr) throw std::runtime_error("Failed to open LMDB dbi: " + std::string(mdb_strerror(dbr)));
+  MDB_val k = {sizeof("history"), (void*)"history"}, v; // the key includes the terminating null
+  dbr = mdb_get(txn, dbi, &k, &v);
+  if (dbr == MDB_NOTFOUND)
+    return 0;
+  if (dbr) throw std::runtime_error("Failed to read the history the database keeps: " + std::string(mdb_strerror(dbr)));
+  uint64_t history;
+  if (v.mv_size != sizeof(history)) throw std::runtime_error("Unexpected size of the history the database keeps");
+  memcpy(&history, v.mv_data, sizeof(history));
+  return history;
+}
+
 static std::vector<std::pair<uint64_t, uint64_t>> load_outputs(const fs::path& filename)
 {
   std::vector<std::pair<uint64_t, uint64_t>> outputs;
@@ -1276,6 +1315,15 @@ int main(int argc, char* argv[])
   {
     LOG_PRINT_L0("No inputs given");
     return 1;
+  }
+  for (const auto& input : inputs)
+  {
+    if (uint64_t const history = get_history(input))
+    {
+      LOG_PRINT_L0("The blockchain database " << input << " keeps the transactions of only the most recent " << history
+          << " blocks (see the daemon's --history), and this tool needs them all");
+      return 1;
+    }
   }
 
   std::vector<Blockchain*> core_storage(inputs.size());

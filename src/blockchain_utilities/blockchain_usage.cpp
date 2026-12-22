@@ -171,6 +171,12 @@ int main(int argc, char* argv[])
     LOG_PRINT_L0("Error opening database: " << e.what());
     return 1;
   }
+  if (uint64_t const history = db->history())
+  {
+    LOG_PRINT_L0("This blockchain database keeps the transactions of only the most recent " << history
+        << " blocks (see the daemon's --history), and this tool needs them all");
+    return 1;
+  }
 
   r = core_storage->init(db, nullptr /*bns_db*/, net_type);
 

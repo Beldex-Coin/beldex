@@ -66,6 +66,8 @@ namespace cryptonote
     epee::copyable_atomic m_callback_request_count{0}; //in debug purpose: problem with double callback rise
     crypto::hash m_last_known_hash{crypto::null_hash};
     uint32_t m_pruning_seed{0};
+    uint64_t m_history{0}; // The peer's advertised history (see CORE_SYNC_DATA::history): 0 for every block
+    uint64_t m_history_height{0}; // The height the peer advertised m_history with
     bool m_anchor{false};
     //size_t m_score{0};  TODO: add score calculations
   };

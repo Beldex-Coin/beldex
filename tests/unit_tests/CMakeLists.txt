@@ -45,6 +45,7 @@ add_executable(unit_tests
   expect.cpp
   get_xtype_from_string.cpp
   hashchain.cpp
+  history.cpp
   hmac_keccak.cpp
   keccak.cpp
   levin.cpp

@@ -32,6 +32,9 @@
 #include <functional>
 #include <algorithm>
 #include <chrono>
+#if defined(__GLIBC__)
+#include <malloc.h>
+#endif
 #include <fmt/core.h>
 #include <oxenc/endian.h>
 #include <date/date.h>
@@ -86,6 +89,46 @@ namespace master_nodes
     return result;
   }
 
+  // A node keeping a limited history (BlockchainDB::history()) can't replay the blocks below
+  // history_start(), so the archived states from before it serve nothing: on mainnet that is
+  // ~150k states, close to 1 GB of memory for the life of the process. A rollback can only start
+  // from an archived boundary state whose following blocks are still there (see can_detach_to),
+  // and the quorum-only states archived below a boundary serve the replay from that boundary
+  // alone. So keep the boundary at or below history_start() with its quorums, and everything
+  // above it.
+  //
+  // Returns the height of the oldest archived state to keep: 0, all of them, on a full node.
+  static uint64_t archive_keep_from(cryptonote::BlockchainDB const &db)
+  {
+    if (!db.history())
+      return 0;
+    uint64_t const start    = db.history_start();
+    uint64_t const boundary = start - start % STORE_LONG_TERM_STATE_INTERVAL;
+    uint64_t const quorums  = VOTE_LIFETIME + VOTE_OR_TX_VERIFY_HEIGHT_BUFFER;
+    return boundary > quorums ? boundary - quorums : 0;
+  }
+
+  // Drops the archived states that archive_keep_from() doesn't keep. Returns true if it dropped
+  // any, which leaves the stored archive to be rewritten.
+  template <typename StateSet>
+  static bool trim_archive(StateSet &archive, cryptonote::BlockchainDB const &db)
+  {
+    auto const end = archive.lower_bound(archive_keep_from(db));
+    if (end == archive.begin())
+      return false;
+    archive.erase(archive.begin(), end);
+    return true;
+  }
+
+  // Gives the memory the allocator holds free back to the OS, where it can: glibc keeps freed memory
+  // for later allocations, so something large that is parsed once and dropped stays resident.
+  static void release_free_memory()
+  {
+#if defined(__GLIBC__)
+    malloc_trim(0);
+#endif
+  }
+
   master_node_list::master_node_list(cryptonote::Blockchain &blockchain)
   : m_blockchain(blockchain) // Warning: don't touch `blockchain`, it gets initialized *after* us
   , m_master_node_keys(nullptr)
@@ -110,7 +153,13 @@ namespace master_nodes
     }
 
     if (!loaded || m_state.height > current_height)
+    {
+      if (m_blockchain.get_db().history())
+        MERROR("The master node list stored in the database can't be used, and this node keeps only a limited "
+            "history of the blockchain, so the list can't be rebuilt from the blocks; the node will need to be "
+            "re-bootstrapped from a snapshot.");
       reset(true);
+    }
   }
 
   template <typename UnaryPredicate>
@@ -2174,6 +2223,9 @@ namespace master_nodes
       }
       m_transient.state_history.erase(m_transient.state_history.begin(), end_it);
 
+      if (trim_archive(m_transient.state_archive, m_blockchain.get_db()))
+        m_transient.state_added_to_archive = true;
+
       if (m_transient.old_quorum_states.size() > m_store_quorum_history)
         m_transient.old_quorum_states.erase(m_transient.old_quorum_states.begin(), m_transient.old_quorum_states.begin() + (m_transient.old_quorum_states.size() -  m_store_quorum_history));
     }
@@ -2189,6 +2241,28 @@ namespace master_nodes
     cryptonote::network_type nettype = m_blockchain.nettype();
     m_transient.state_history.insert(m_transient.state_history.end(), m_state);
     m_state.update_from_block(m_blockchain.get_db(), nettype, m_transient.state_history, m_transient.state_archive, {}, block, txs, m_master_node_keys);
+  }
+
+  bool master_node_list::can_detach_to(uint64_t height) const
+  {
+    std::lock_guard lock(m_mn_mutex);
+    auto const &db = m_blockchain.get_db();
+    if (!db.history() || m_state.height < height)
+      return true;
+
+    // Mirrors blockchain_detached: the state at the height before the detach, failing that the
+    // archived state at the 10k boundary below it (from which the blocks after it get replayed,
+    // the first of them reading the blocks its POS quorum entropy comes from), failing that a
+    // reinitialisation, which on a light node can't rescan the dropped blocks.
+    uint64_t const revert_to_height = height - 1;
+    if (auto it = m_transient.state_history.find(revert_to_height);
+        it != m_transient.state_history.end() && !it->only_loaded_quorums)
+      return true;
+    uint64_t const prev_interval = revert_to_height - (revert_to_height % STORE_LONG_TERM_STATE_INTERVAL);
+    if (auto it = m_transient.state_archive.find(prev_interval);
+        it != m_transient.state_archive.end() && !it->only_loaded_quorums)
+      return oldest_POS_entropy_block(prev_interval + 1) >= db.history_start();
+    return false;
   }
 
   void master_node_list::blockchain_detached(uint64_t height)
@@ -2211,6 +2285,7 @@ namespace master_nodes
     // high-water mark, otherwise checkpoint_state()'s guard suppresses every write until the chain
     // climbs back past it and the stale copy survives to be reloaded on the next start.
     m_last_stored_height = 0;
+    m_stored_replay_height = 0;
 
     uint64_t revert_to_height = height - 1;
     bool reinitialise         = false;
@@ -2740,6 +2815,13 @@ namespace master_nodes
       m_transient.cache_short_term_data.states.push_back(serialize_master_node_state_object(hf_version, *it, it->height < max_short_term_height /*only_serialize_quorums*/));
     }
 
+    // load() restores the last of these states, and only if it is stored in full: a restart then
+    // replays the blocks after it.  (Otherwise the list is rebuilt from the master nodes hard fork.)
+    auto const &stored_states = m_transient.cache_short_term_data.states;
+    uint64_t const replay_height = !stored_states.empty() && !stored_states.back().only_stored_quorums
+        ? stored_states.back().height + 1
+        : hard_fork_begins(m_blockchain.nettype(), hf::hf9_master_nodes).value_or(1);
+
     // Serialise one cache and hand it to the DB. The archiver owns an ostringstream whose buffer is
     // as large as the blob, so it is scoped to die before the write rather than being held alive
     // beside a copy of itself; the blob is moved out rather than appended into a member that would
@@ -2787,6 +2869,7 @@ namespace master_nodes
     if (write_archive)
       m_transient.state_added_to_archive = false; // else stays dirty for the next full store()
     m_last_stored_height = m_state.height;
+    m_stored_replay_height = replay_height;
     return true;
   }
 
@@ -3165,6 +3248,14 @@ namespace master_nodes
                << "; an unclean shutdown will require a longer rescan on the next start");
   }
 
+  uint64_t master_node_list::stored_replay_height(uint64_t height)
+  {
+    std::lock_guard lock(m_mn_mutex);
+    if (m_stored_replay_height < height && !store(false /*include_archive*/))
+      MWARNING("Failed to store the master node list, so the blocks it would replay after a restart can't be dropped");
+    return m_stored_replay_height;
+  }
+
   void master_node_list::cleanup_proofs()
   {
     MDEBUG("Cleaning up expired MN proofs");
@@ -3422,6 +3513,7 @@ namespace master_nodes
 
     // NOTE: Deserialize long term state history
     uint64_t bytes_loaded = 0;
+    bool dropped_archived_states = false;
     auto &db = m_blockchain.get_db();
     cryptonote::db_rtxn_guard txn_guard{db};
     std::string blob;
@@ -3474,26 +3566,43 @@ namespace master_nodes
 
             if ((serialized_entry.height % STORE_LONG_TERM_STATE_INTERVAL) == 0)
             {
-              state_t long_term_state                  = entry;
-              cryptonote::block const &block           = db.get_block_from_height(long_term_state.height + 1);
-              std::vector<cryptonote::transaction> txs = db.get_tx_list(block.tx_hashes);
-              long_term_state.update_from_block(db, m_blockchain.nettype(), {} /*state_history*/, {} /*state_archive*/, {} /*alt_states*/, block, txs, nullptr /*my_keys*/);
+              // (Needs the block after the entry, which a node keeping a limited history may have
+              // dropped: without it, only the entry's quorums are kept, like the other entries'.)
+              if (entry.height + 1 >= db.history_start())
+              {
+                state_t long_term_state                  = entry;
+                cryptonote::block const &block           = db.get_block_from_height(long_term_state.height + 1);
+                std::vector<cryptonote::transaction> txs = db.get_tx_list(block.tx_hashes);
+                long_term_state.update_from_block(db, m_blockchain.nettype(), {} /*state_history*/, {} /*state_archive*/, {} /*alt_states*/, block, txs, nullptr /*my_keys*/);
+                m_transient.state_archive.emplace_hint(m_transient.state_archive.begin(), std::move(long_term_state));
+              }
 
               entry.master_nodes_infos                = {};
               entry.key_image_blacklist                = {};
               entry.only_loaded_quorums                = true;
-              m_transient.state_archive.emplace_hint(m_transient.state_archive.begin(), std::move(long_term_state));
             }
             m_transient.state_archive.emplace_hint(m_transient.state_archive.begin(), std::move(entry));
           }
         }
         else
         {
+          // Skips the states trim_archive() would drop rather than building them first: the next
+          // full store() then rewrites the archive without them.
+          uint64_t const keep_from = archive_keep_from(db);
           for (state_serialized &entry : data_in.states)
-            m_transient.state_archive.emplace_hint(m_transient.state_archive.end(), this, std::move(entry));
+          {
+            if (entry.height < keep_from)
+              dropped_archived_states = true;
+            else
+              m_transient.state_archive.emplace_hint(m_transient.state_archive.end(), this, std::move(entry));
+          }
         }
       }
     }
+    if (trim_archive(m_transient.state_archive, db))
+      dropped_archived_states = true;
+    if (dropped_archived_states)
+      m_transient.state_added_to_archive = true;
 
     // NOTE: Deserialize short term state history
     if (!db.get_master_node_data(blob, false))
@@ -3589,10 +3698,17 @@ namespace master_nodes
     initialize_x25519_map();
 
     m_last_stored_height = m_state.height;
+    m_stored_replay_height = m_state.height + 1;
     MGINFO("Master node data loaded successfully, height: " << m_state.height);
     MGINFO(m_state.master_nodes_infos.size()
            << " nodes and " << m_transient.state_history.size() << " recent states loaded, " << m_transient.state_archive.size()
            << " historical states loaded, (" << tools::get_human_readable_bytes(bytes_loaded) << ")");
+
+    // Parsing the stored archive took memory for all of it, dropped states included, and the
+    // allocator would keep what they took. (The next full store() rewrites the archive without
+    // them, so later starts don't parse them at all.)
+    if (dropped_archived_states)
+      release_free_memory();
 
     LOG_PRINT_L1("master_node_list::load() returning success");
     return true;
@@ -3611,6 +3727,7 @@ namespace master_nodes
 
     m_state.height = hard_fork_begins(m_blockchain.nettype(), hf::hf9_master_nodes).value_or(1) - 1;
     m_last_stored_height = m_state.height;
+    m_stored_replay_height = m_state.height + 1; // nothing stored: it would be rebuilt from here
   }
 
   size_t master_node_info::total_num_locked_contributions() const

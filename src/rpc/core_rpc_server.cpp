@@ -371,6 +371,11 @@ namespace cryptonote::rpc {
       info.response["offline"] = true;
     auto db_size = db.get_database_size();
     info.response["database_size"] = context.admin ? db_size : round_up(db_size, 1'000'000'000);
+    if (uint64_t const history = db.history())
+    {
+      info.response["history"] = history;
+      info.response["history_start"] = db.history_start();
+    }
     info.response["version"]       = context.admin ? BELDEX_VERSION_FULL : std::to_string(BELDEX_VERSION[0]);
     info.response["release_codename"] = BELDEX_RELEASE_NAME;
     info.response["status_line"]   = context.admin ? m_core.get_status_string() :
@@ -1969,6 +1974,7 @@ namespace cryptonote::rpc {
     if (ci.local_ip) info["local_ip"] = true;
     if (uint16_t port; tools::parse_int(ci.port, port) && port > 0) info["port"] = port;
     if (ci.pruning_seed) info["pruning_seed"] = ci.pruning_seed;
+    if (ci.history) info["history"] = ci.history;
     return info;
   }
 
@@ -2236,6 +2242,11 @@ namespace cryptonote::rpc {
   void core_rpc_server::invoke(GET_COINBASE_TX_SUM& get_coinbase_tx_sum, rpc_context context)
   {
     PERF_TIMER(on_get_coinbase_tx_sum);
+    if (auto history_start = m_core.get_blockchain_storage().get_db().history_start();
+        get_coinbase_tx_sum.request.count && get_coinbase_tx_sum.request.height < history_start)
+      throw rpc_error{ERROR_WRONG_PARAM, "Unable to sum the coinbase transactions from height " +
+          std::to_string(get_coinbase_tx_sum.request.height) + ": this node only keeps the blocks from height " +
+          std::to_string(history_start)};
     if (auto sums = m_core.get_coinbase_tx_sum(get_coinbase_tx_sum.request.height, get_coinbase_tx_sum.request.count)) {
         std::tie(get_coinbase_tx_sum.response["emission_amount"], get_coinbase_tx_sum.response["fee_amount"], get_coinbase_tx_sum.response["burn_amount"]) = *sums;
         get_coinbase_tx_sum.response["status"] = STATUS_OK;

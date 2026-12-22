@@ -426,6 +426,10 @@ namespace master_nodes
 
     void block_add(const cryptonote::block& block, const std::vector<cryptonote::transaction>& txs, const cryptonote::checkpoint_t* checkpoint);
     void blockchain_detached(uint64_t height);
+    /// Whether blockchain_detached(height) could restore the list without rescanning blocks that
+    /// the blockchain database no longer keeps (always so for a database that keeps the whole
+    /// chain).
+    bool can_detach_to(uint64_t height) const;
     void init();
     void validate_miner_tx(const cryptonote::miner_tx_info& info) const;
     void alt_block_add(const cryptonote::block_add_info& info);
@@ -543,6 +547,13 @@ namespace master_nodes
     /// Write the master node list out if it has advanced since the last store. Called periodically
     /// from core::on_idle so that an unclean shutdown does not force a full rescan on next start.
     void checkpoint_state();
+
+    /// The height of the first block that the list would replay after a restart (an unclean one
+    /// included) to be brought up to date from what is stored: a node keeping a limited history
+    /// (see --history) must keep that block, the ones after it and the ones before it that
+    /// replaying it reads (see oldest_POS_entropy_block).  If it is below `height`, the list is
+    /// stored first, to bring it up to the most recent blocks.
+    uint64_t stored_replay_height(uint64_t height);
 
     // Called via RPC from storage server/belnet to report a ping test result for a remote storage
     // server/belnet.
@@ -724,6 +735,9 @@ namespace master_nodes
     // checkpoint state while at the chain tip so that an unclean exit only costs a short replay
     // instead of a full rescan from the hf9 height.
     uint64_t                      m_last_stored_height = 0;
+    // The block a restart would replay from: the one after the most recent state stored in full
+    // (see stored_replay_height).  0 when what is stored can't be relied on.
+    uint64_t                      m_stored_replay_height = 0;
     mutable std::shared_mutex     m_x25519_map_mutex;
 
     /// Maps x25519 pubkeys to registration pubkeys + last block seen value (used for expiry)

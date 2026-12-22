@@ -88,6 +88,8 @@ namespace cryptonote
 
     uint32_t pruning_seed;
 
+    uint64_t history; // as in CORE_SYNC_DATA: 0 if the peer keeps (or says nothing of keeping less than) every block
+
     uint8_t address_type;
   };
 
@@ -173,6 +175,10 @@ namespace cryptonote
     uint32_t pruning_seed;
     std::vector<uint64_t> flash_blocks;
     std::vector<crypto::hash> flash_hash;
+    // How many of the most recent blocks the node can serve, or 0 if it can serve every block (see
+    // BlockchainDB::served_history).  Nodes from before this send none, which reads as 0: they all
+    // keep every block.
+    uint64_t history;
 
     KV_MAP_SERIALIZABLE
   };
