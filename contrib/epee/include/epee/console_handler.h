@@ -90,18 +90,40 @@ namespace epee
       if (state_eos == m_read_status)
         return false;
 
-      std::unique_lock<std::mutex> lock(m_response_mutex);
-      m_response_cv.wait(lock, [this] { return m_read_status != state_init; });
-
       bool res = false;
-      if (state_success == m_read_status)
+      bool cancelled = false;
       {
-        line = m_line;
-        res = true;
+        std::unique_lock<std::mutex> lock(m_response_mutex);
+        m_response_cv.wait(lock, [this] { return m_read_status != state_init; });
+
+        if (state_success == m_read_status)
+        {
+          line = m_line;
+          res = true;
+        }
+
+        cancelled = m_read_status == state_cancelled;
+        if (!eos() && !cancelled)
+          m_read_status = state_init;
       }
 
-      if (!eos() && m_read_status != state_cancelled)
-        m_read_status = state_init;
+      if (cancelled)
+      {
+        // Settle the cancelled read before returning: withdraw the request if the reader thread
+        // has not picked it up yet, otherwise wait for the reader thread to notice the
+        // cancellation and stop watching stdin.  Only then is the cancelled state cleared.
+        // Without this the reader thread ends up one read ahead of the caller and keeps
+        // consuming stdin while the caller is doing something else with it (such as reading a
+        // password).
+        {
+          std::unique_lock<std::mutex> lock(m_request_mutex);
+          m_has_read_request = false;
+          m_idle_cv.wait(lock, [this] { return !m_reading; });
+        }
+        std::unique_lock<std::mutex> lock(m_response_mutex);
+        if (m_read_status == state_cancelled)
+          m_read_status = state_init;
+      }
 
       return res;
     }
@@ -130,7 +152,6 @@ namespace epee
     {
       std::unique_lock<std::mutex> lock(m_response_mutex);
       m_read_status = state_cancelled;
-      m_has_read_request = false;
       m_response_cv.notify_one();
     }
 
@@ -154,10 +175,18 @@ namespace epee
       if (m_has_read_request)
       {
         m_has_read_request = false;
+        m_reading = true;
         return true;
       }
 
       return false;
+    }
+
+    void finish_read()
+    {
+      std::unique_lock<std::mutex> lock(m_request_mutex);
+      m_reading = false;
+      m_idle_cv.notify_all();
     }
 
     bool wait_stdin_data()
@@ -250,12 +279,18 @@ eof:
 #endif
           m_read_status = state_eos;
           m_response_cv.notify_one();
+          finish_read();
           break;
         }
         else
         {
           std::unique_lock<std::mutex> lock(m_response_mutex);
-          if (m_run.load(std::memory_order_relaxed))
+          if (m_read_status == state_cancelled)
+          {
+            // The read was cancelled: leave the state alone, get_line() clears it once we have
+            // gone idle.
+          }
+          else if (m_run.load(std::memory_order_relaxed))
           {
             m_line = std::move(line);
             m_read_status = read_ok ? state_success : state_error;
@@ -266,6 +301,7 @@ eof:
           }
           m_response_cv.notify_one();
         }
+        finish_read();
       }
     }
 
@@ -287,12 +323,14 @@ eof:
 
     std::string m_line;
     bool m_has_read_request;
+    bool m_reading = false; // reader thread is serving a read request; guarded by m_request_mutex
     t_state m_read_status;
 
     std::mutex m_request_mutex;
     std::mutex m_response_mutex;
     std::condition_variable m_request_cv;
     std::condition_variable m_response_cv;
+    std::condition_variable m_idle_cv;
   };
 
   class async_console_handler
