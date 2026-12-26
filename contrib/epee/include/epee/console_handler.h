@@ -277,8 +277,13 @@ reread:
 #ifdef HAVE_READLINE
 eof:
 #endif
-          m_read_status = state_eos;
-          m_response_cv.notify_one();
+          {
+            // Publish under the mutex so that a get_line() between its state check and its wait
+            // cannot miss the notification.
+            std::unique_lock<std::mutex> lock(m_response_mutex);
+            m_read_status = state_eos;
+            m_response_cv.notify_one();
+          }
           finish_read();
           break;
         }
