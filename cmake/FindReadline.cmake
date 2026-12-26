@@ -21,10 +21,23 @@
 #  GNU_READLINE_LIBRARY      The GNU readline library or empty string.
 #  LIBEDIT_LIBRARY           The libedit library or empty string.
 
+# Homebrew installs under /opt/homebrew for arm64 and /usr/local for x86_64, and a Mac can have
+# both.  Search the prefix matching the target architecture first so that we don't pick a library
+# that cannot be linked (which would silently disable readline).
+set(_readline_target_arch "${CMAKE_OSX_ARCHITECTURES}")
+if(NOT _readline_target_arch)
+  set(_readline_target_arch "${CMAKE_SYSTEM_PROCESSOR}")
+endif()
+if(_readline_target_arch MATCHES "arm64|aarch64")
+  set(_readline_homebrew_paths /opt/homebrew/opt/readline/ /usr/local/opt/readline/)
+else()
+  set(_readline_homebrew_paths /usr/local/opt/readline/ /opt/homebrew/opt/readline/)
+endif()
+
 find_path(Readline_ROOT_DIR
     NAMES include/readline/readline.h
     HINTS ENV READLINE_ROOT_DIR
-    PATHS /usr/local/opt/readline/ /opt/local/ /usr/local/ /usr/
+    PATHS ${_readline_homebrew_paths} /opt/local/ /usr/local/ /usr/
     NO_DEFAULT_PATH
 )
 

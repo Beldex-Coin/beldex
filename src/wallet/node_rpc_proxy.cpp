@@ -326,8 +326,20 @@ std::pair<bool, nlohmann::json> NodeRPCProxy::get_contributed_master_nodes(const
       std::copy_if(m_all_master_nodes.begin(), m_all_master_nodes.end(), std::back_inserter(m_contributed_master_nodes),
           [&contributor](const auto& mn)
           {
-            return std::any_of(mn["contributors"].begin(), mn["contributors"].end(),
-                [&contributor](const nlohmann::json& c) { return contributor == c["address"].get<std::string>(); });
+            // Daemon data: skip entries with a missing or mistyped field rather
+            // than hitting undefined behaviour (const operator[]) or a throw.
+            if (!mn.is_object())
+              return false;
+            auto contributors = mn.find("contributors");
+            if (contributors == mn.end() || !contributors->is_array())
+              return false;
+            return std::any_of(contributors->begin(), contributors->end(),
+                [&contributor](const nlohmann::json& c) {
+                  if (!c.is_object())
+                    return false;
+                  auto address = c.find("address");
+                  return address != c.end() && address->is_string() && *address == contributor;
+                });
           }
       );
       m_contributed_master_nodes_cached_height = height;
